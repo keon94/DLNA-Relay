@@ -25,9 +25,21 @@ class DescriptionUrlTest {
     }
 
     @Test
+    fun parsesHttpsWithDefaultPort443() {
+        assertEquals(DescriptionUrl("nas.lan", 443, "/desc.xml", https = true), DescriptionUrl.parse("HTTPS://nas.lan/desc.xml"))
+        assertEquals(DescriptionUrl("10.0.0.5", 8443, "/desc.xml", https = true), DescriptionUrl.parse("https://10.0.0.5:8443/desc.xml"))
+    }
+
+    @Test
+    fun selfSignedTrustOnlyAppliesToHttps() {
+        assertEquals(Endpoint("nas.lan", 443, tls = true, trustAnyCert = true), DescriptionUrl.parse("https://nas.lan/d.xml")!!.endpoint(true))
+        assertEquals(Endpoint("nas.lan", 80), DescriptionUrl.parse("http://nas.lan/d.xml")!!.endpoint(true))
+    }
+
+    @Test
     fun rejectsNonHttpAndGarbage() {
         assertNull(DescriptionUrl.parse(""))
-        assertNull(DescriptionUrl.parse("https://10.0.0.5/desc.xml"))
+        assertNull(DescriptionUrl.parse("ftp://10.0.0.5/desc.xml"))
         assertNull(DescriptionUrl.parse("http://"))
         assertNull(DescriptionUrl.parse("http://bad host/x"))
     }

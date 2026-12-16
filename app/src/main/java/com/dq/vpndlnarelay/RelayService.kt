@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import java.io.IOException
 import java.util.UUID
+import javax.net.ssl.SSLException
 import kotlin.concurrent.thread
 
 /** Foreground service that keeps the relay alive with the screen off. */
@@ -37,20 +38,25 @@ class RelayService : Service() {
         acquireLocks()
         stopWorker()
         val phoneOnly = RelayPrefs.phoneOnly(this)
+        val serveTls = RelayPrefs.serveTls(this)
         val url = if (RelayPrefs.useUrl(this)) DescriptionUrl.parse(RelayPrefs.url(this)) else null
+        val trustAnyCert = RelayPrefs.allowSelfSigned(this)
         RelayState.setRunning(true)
-        RelayState.log("VPN DLNA Relay ${appVersion()} started" + if (phoneOnly) " (this phone only)" else "")
+        RelayState.log(
+            "VPN DLNA Relay ${appVersion()} started" + (if (phoneOnly) " (this phone only)" else "") +
+                (if (serveTls) " (HTTPS to clients)" else "")
+        )
         if (RelayPrefs.useUrl(this) && url == null) {
             shutdown()
             stopSelf()
-            val error = "Invalid description URL: enter an http:// URL"
+            val error = "Invalid description URL: enter an http:// or https:// URL"
             RelayState.setStatus(error)
             RelayState.log(error)
             return START_NOT_STICKY
         }
         worker = thread(name = "relay-main") {
-            if (url != null) urlLoop(url, phoneOnly)
-            else relayLoop(RelayPrefs.host(this), RelayPrefs.port(this), phoneOnly)
+            if (url != null) urlLoop(url, url.endpoint(trustAnyCert), phoneOnly, serveTls)
+            else relayLoop(RelayPrefs.host(this), RelayPrefs.port(this), phoneOnly, serveTls)
         }
         return START_STICKY
     }
@@ -60,12 +66,12 @@ class RelayService : Service() {
         super.onDestroy()
     }
 
-    private fun relayLoop(host: String, savedPort: Int, phoneOnly: Boolean) {
+    private fun relayLoop(host: String, savedPort: Int, phoneOnly: Boolean, serveTls: Boolean) {
         var port = savedPort
         try {
             while (true) {
                 report("Connecting to $host…")
-                var server = if (port > 0) Upstream.probe(host, port) else null
+                var server = if (port > 0) Upstream.probe(Endpoint(host, port)) else null
                 if (server == null) {
                     report("Scanning $host for its DLNA port…")
                     val result = PortScanner.scan(host) { RelayState.log(it) }
@@ -83,7 +89,7 @@ class RelayService : Service() {
                     RelayState.setDiscoveredPort(port)
                     RelayState.log("Found DLNA server on port $port")
                 }
-                serve(host, server, phoneOnly)
+                serve(Endpoint(host, port), server, phoneOnly, serveTls)
             }
         } catch (e: InterruptedException) {
             // Stopped.
@@ -93,18 +99,29 @@ class RelayService : Service() {
     }
 
     /** Relays the server at a fixed description URL; there is nothing to scan for. */
-    private fun urlLoop(url: DescriptionUrl, phoneOnly: Boolean) {
-        val target = "http://${url.host}:${url.port}${url.path}"
+    private fun urlLoop(url: DescriptionUrl, endpoint: Endpoint, phoneOnly: Boolean, serveTls: Boolean) {
+        val target = "${endpoint.scheme}://${endpoint.authority}${url.path}"
         try {
             while (true) {
                 report("Connecting to $target…")
-                val server = Upstream.probe(url.host, url.port, url.path)
+                var error: IOException? = null
+                val server = Upstream.probe(endpoint, url.path) { error = it }
                 if (server == null) {
-                    report("No DLNA MediaServer description at $target. Is the VPN connected? Retrying…")
+                    val failure = error
+                    report(
+                        when {
+                            failure is SSLException && !endpoint.trustAnyCert ->
+                                "TLS failed for $target: ${failure.message}. If the server uses a " +
+                                    "self-signed certificate, turn on “Allow self-signed certificate”. Retrying…"
+                            failure is SSLException -> "TLS failed for $target: ${failure.message}. Retrying…"
+                            failure != null -> "Cannot reach $target. Is the VPN connected? Retrying…"
+                            else -> "No DLNA MediaServer description at $target. Retrying…"
+                        }
+                    )
                     Thread.sleep(RETRY_MS)
                     continue
                 }
-                serve(url.host, server, phoneOnly)
+                serve(endpoint, server, phoneOnly, serveTls)
             }
         } catch (e: InterruptedException) {
             // Stopped.
@@ -114,23 +131,30 @@ class RelayService : Service() {
     }
 
     /** Runs the relay until the upstream server stops answering. */
-    private fun serve(host: String, server: ServerInfo, phoneOnly: Boolean) {
+    private fun serve(upstream: Endpoint, server: ServerInfo, phoneOnly: Boolean, serveTls: Boolean) {
         val relayUuid = UUID.nameUUIDFromBytes("vpn-dlna-relay:${server.uuid}".toByteArray()).toString()
-        val sharing = "Sharing “${server.name}” ($host:${server.port})"
+        val sharing = "Sharing “${server.name}” (${upstream.scheme}://${upstream.authority})"
+        val tls = if (!serveTls) null else try {
+            RelayTls.serverContext(filesDir)
+        } catch (e: Exception) {
+            report("Could not set up HTTPS for clients: ${e.message}")
+            Thread.sleep(RETRY_MS)
+            return
+        }
         try {
-            val relay = HttpRelay(host, server.port, server.uuid, relayUuid, phoneOnly, RelayState::log).also { it.start() }
+            val relay = HttpRelay(upstream, server.uuid, relayUuid, phoneOnly, tls, RelayState::log).also { it.start() }
             http = relay
             if (phoneOnly) {
                 report(
                     "$sharing on this phone only at " +
-                        "http://${LanInterfaces.LOOPBACK}:${relay.port}${server.descriptionPath}"
+                        "${relay.scheme}://${LanInterfaces.LOOPBACK}:${relay.port}${server.descriptionPath}"
                 )
             }
-            ssdp = SsdpResponder(relayUuid, relay.port, server.descriptionPath, phoneOnly, RelayState::log) { addresses ->
+            ssdp = SsdpResponder(relayUuid, relay.port, server.descriptionPath, relay.scheme, phoneOnly, RelayState::log) { addresses ->
                 // Phone-only mode serves on loopback, so its address does not follow the Wi-Fi.
                 if (!phoneOnly) report(
                     if (addresses.isEmpty()) "$sharing — waiting for Wi-Fi"
-                    else "$sharing at ${addresses.joinToString { "$it:${relay.port}" }}"
+                    else "$sharing at ${addresses.joinToString { "${relay.scheme}://$it:${relay.port}" }}"
                 )
             }.also { it.start() }
         } catch (e: IOException) {
@@ -142,9 +166,9 @@ class RelayService : Service() {
         var misses = 0
         while (misses < MAX_MISSES) {
             Thread.sleep(HEALTH_CHECK_MS)
-            if (Upstream.probe(host, server.port, server.descriptionPath) == null) misses++ else misses = 0
+            if (Upstream.probe(upstream, server.descriptionPath) == null) misses++ else misses = 0
         }
-        RelayState.log("Lost the DLNA server at $host:${server.port}")
+        RelayState.log("Lost the DLNA server at ${upstream.authority}")
         stopServers()
     }
 

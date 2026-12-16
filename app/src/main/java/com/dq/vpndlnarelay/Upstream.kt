@@ -4,6 +4,14 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,10 +24,58 @@ data class ServerInfo(
     val descriptionPath: String = Upstream.DESCRIPTION_PATH,
 )
 
+/**
+ * Where the upstream media server listens. With [tls] the phone talks HTTPS to the server; clients
+ * on the Wi-Fi still talk plain HTTP to the relay. [trustAnyCert] accepts self-signed certificates.
+ */
+data class Endpoint(val host: String, val port: Int, val tls: Boolean = false, val trustAnyCert: Boolean = false) {
+    val authority get() = "$host:$port"
+    val scheme get() = if (tls) "https" else "http"
+    val defaultPort get() = if (tls) 443 else 80
+
+    /** Opens a connection, completing the TLS handshake for an HTTPS server. */
+    fun connect(timeoutMs: Int): Socket {
+        val plain = Socket()
+        try {
+            plain.connect(InetSocketAddress(host, port), timeoutMs)
+            if (!tls) return plain
+            plain.soTimeout = timeoutMs
+            val factory = if (trustAnyCert) TRUST_ANY else SSLSocketFactory.getDefault() as SSLSocketFactory
+            val socket = factory.createSocket(plain, host, port, true) as SSLSocket
+            try {
+                socket.startHandshake()
+                if (!trustAnyCert && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, socket.session)) {
+                    throw SSLPeerUnverifiedException("Certificate is not valid for $host")
+                }
+            } catch (e: IOException) {
+                socket.close()
+                throw e
+            }
+            return socket
+        } catch (e: IOException) {
+            plain.close()
+            throw e
+        }
+    }
+
+    private companion object {
+        val TRUST_ANY: SSLSocketFactory by lazy {
+            val trustAll = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), SecureRandom()) }.socketFactory
+        }
+    }
+}
+
 /** A device description URL entered by hand, e.g. `http://10.0.0.5:8200/rootDesc.xml`. */
-data class DescriptionUrl(val host: String, val port: Int, val path: String) {
+data class DescriptionUrl(val host: String, val port: Int, val path: String, val https: Boolean = false) {
+    fun endpoint(trustAnyCert: Boolean) = Endpoint(host, port, https, https && trustAnyCert)
+
     companion object {
-        /** Parses a plain-HTTP description URL; returns null if it is not one. A missing scheme means http. */
+        /** Parses an http or https description URL; returns null if it is not one. A missing scheme means http. */
         fun parse(text: String): DescriptionUrl? {
             val trimmed = text.trim()
             if (trimmed.isEmpty()) return null
@@ -29,12 +85,16 @@ data class DescriptionUrl(val host: String, val port: Int, val path: String) {
             } catch (e: java.net.URISyntaxException) {
                 return null
             }
-            if (!uri.scheme.equals("http", ignoreCase = true)) return null
+            val https = when (uri.scheme?.lowercase()) {
+                "http" -> false
+                "https" -> true
+                else -> return null
+            }
             val host = uri.host?.removeSurrounding("[", "]") ?: return null
-            val port = if (uri.port == -1) 80 else uri.port
+            val port = if (uri.port == -1) (if (https) 443 else 80) else uri.port
             if (port !in 1..65535) return null
             val path = uri.rawPath.orEmpty().ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
-            return DescriptionUrl(host, port, path)
+            return DescriptionUrl(host, port, path, https)
         }
     }
 }
@@ -45,10 +105,19 @@ object Upstream {
     private val UDN = Regex("<UDN>\\s*uuid:([^<\\s]+)\\s*</UDN>")
     private val NAME = Regex("<friendlyName>([^<]*)</friendlyName>")
 
-    /** Returns the media server's details if [path] on [host]:[port] is a DLNA MediaServer description. */
-    fun probe(host: String, port: Int, path: String = DESCRIPTION_PATH, timeoutMs: Int = 4000): ServerInfo? = try {
-        Socket().use { socket ->
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
+    /**
+     * Returns the media server's details if [path] on [endpoint] is a DLNA MediaServer description.
+     * Connection and TLS failures are passed to [onError].
+     */
+    fun probe(
+        endpoint: Endpoint,
+        path: String = DESCRIPTION_PATH,
+        timeoutMs: Int = 4000,
+        onError: (IOException) -> Unit = {},
+    ): ServerInfo? = try {
+        val host = endpoint.host
+        val port = endpoint.port
+        endpoint.connect(timeoutMs).use { socket ->
             socket.soTimeout = timeoutMs
             socket.getOutputStream().write(
                 "GET $path HTTP/1.0\r\nHost: $host:$port\r\nConnection: close\r\n\r\n"
@@ -60,6 +129,7 @@ object Upstream {
             else ServerInfo(port, uuid, NAME.find(text)?.groupValues?.get(1)?.trim().orEmpty().ifEmpty { host }, path)
         }
     } catch (e: IOException) {
+        onError(e)
         null
     }
 
@@ -103,7 +173,7 @@ object PortScanner {
                 pool.execute {
                     if (found.get() != null || Thread.currentThread().isInterrupted) return@execute
                     if (isOpen(host, port, responded)) {
-                        Upstream.probe(host, port)?.let { found.compareAndSet(null, it) }
+                        Upstream.probe(Endpoint(host, port))?.let { found.compareAndSet(null, it) }
                     }
                 }
             }
