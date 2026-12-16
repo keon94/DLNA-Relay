@@ -177,8 +177,12 @@ object ClientTracker {
         main.post {
             clients.clear()
             clients.addAll(snapshot)
+            onChanged?.invoke()
         }
     }
+
+    /** Called on the main thread after the device list changes. */
+    @Volatile var onChanged: (() -> Unit)? = null
 
     // Reverse DNS can take seconds, so it runs once per device, one lookup at a time, off the
     // connection's thread.
