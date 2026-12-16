@@ -31,6 +31,13 @@ class RelayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_DISCONNECT_CLIENT) {
+            intent.getStringExtra(EXTRA_IP)?.let {
+                ClientTracker.disconnect(it)
+                getSystemService(NotificationManager::class.java).cancel(clientNotificationId(it))
+            }
+            return START_STICKY
+        }
         if (intent?.action == ACTION_STOP || intent?.action == ACTION_EXIT) {
             shutdown()
             stopSelf()
@@ -46,6 +53,7 @@ class RelayService : Service() {
         TrustedNetworks.load(this)
         // Keep the notification's Wi-Fi line current as the network or its trust changes.
         RelayState.networkListener = { if (RelayState.running) refreshNotification() }
+        ClientTracker.onNewClient = { notifyClient(it) }
         WifiWatcher.start(this)
         acquireLocks()
         stopWorker()
@@ -271,6 +279,8 @@ class RelayService : Service() {
 
     private fun shutdown() {
         RelayState.networkListener = null
+        ClientTracker.onNewClient = null
+        ClientTracker.reset()
         stopWorker()
         releaseLocks()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -294,9 +304,39 @@ class RelayService : Service() {
     }
 
     private fun createChannel() {
-        val channel = NotificationChannel(CHANNEL_ID, "Relay status", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Relay status", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(
+            NotificationChannel(CLIENTS_CHANNEL_ID, "Device connections", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "A device started using the relay" }
+        )
     }
+
+    /** Tells the user a device started using the relay, with a button to disconnect it. */
+    private fun notifyClient(client: ClientTracker.Client) {
+        RelayState.log("${client.name} (${client.ip}) connected")
+        val id = clientNotificationId(client.ip)
+        val open = PendingIntent.getActivity(
+            this, id, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_SCREEN, MainActivity.SCREEN_CLIENTS),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val disconnect = PendingIntent.getService(
+            this, id,
+            Intent(this, RelayService::class.java).setAction(ACTION_DISCONNECT_CLIENT).putExtra(EXTRA_IP, client.ip),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = Notification.Builder(this, CLIENTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_relay)
+            .setContentTitle("${client.name} connected")
+            .setContentText("${client.ip} is using the DLNA relay")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, "Disconnect", disconnect).build())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(id, notification)
+    }
+
+    private fun clientNotificationId(ip: String) = CLIENT_NOTIFICATION_BASE + (ip.hashCode() and 0xFFFF)
 
     private fun notification(): Notification {
         val network = networkLine()
@@ -324,6 +364,10 @@ class RelayService : Service() {
     companion object {
         private const val ACTION_STOP = "com.dq.vpndlnarelay.STOP"
         private const val ACTION_EXIT = "com.dq.vpndlnarelay.EXIT"
+        private const val ACTION_DISCONNECT_CLIENT = "com.dq.vpndlnarelay.DISCONNECT_CLIENT"
+        private const val EXTRA_IP = "ip"
+        private const val CLIENTS_CHANNEL_ID = "clients"
+        private const val CLIENT_NOTIFICATION_BASE = 1000
         private const val CHANNEL_ID = "relay"
         private const val NOTIFICATION_ID = 1
         private const val RETRY_MS = 15_000L
