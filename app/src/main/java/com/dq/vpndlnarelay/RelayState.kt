@@ -48,6 +48,8 @@ object RelayPrefs {
     private const val KEY_PHONE_ONLY = "phone_only"
     private const val KEY_USE_URL = "use_url"
     private const val KEY_URL = "description_url"
+    private const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed"
+    private const val KEY_SERVE_TLS = "serve_tls"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -56,6 +58,18 @@ object RelayPrefs {
     fun phoneOnly(context: Context): Boolean = prefs(context).getBoolean(KEY_PHONE_ONLY, false)
     fun useUrl(context: Context): Boolean = prefs(context).getBoolean(KEY_USE_URL, false)
     fun url(context: Context): String = prefs(context).getString(KEY_URL, "") ?: ""
+
+    fun allowSelfSigned(context: Context): Boolean = prefs(context).getBoolean(KEY_ALLOW_SELF_SIGNED, false)
+
+    fun serveTls(context: Context): Boolean = prefs(context).getBoolean(KEY_SERVE_TLS, false)
+
+    fun saveServeTls(context: Context, serveTls: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SERVE_TLS, serveTls).apply()
+    }
+
+    fun saveAllowSelfSigned(context: Context, allow: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ALLOW_SELF_SIGNED, allow).apply()
+    }
 
     fun saveUrl(context: Context, useUrl: Boolean, url: String) {
         prefs(context).edit().putBoolean(KEY_USE_URL, useUrl).putString(KEY_URL, url).apply()
