@@ -28,9 +28,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -57,6 +60,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dq.vpndlnarelay.ui.theme.VPNDLNARelayTheme
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -102,7 +106,7 @@ class MainActivity : ComponentActivity() {
                             val selected = TABS.indexOfFirst { it.first == screen }.coerceAtLeast(0)
                             TabRow(selectedTabIndex = selected) {
                                 TABS.forEachIndexed { index, (id, label) ->
-                                    Tab(selected = index == selected, onClick = { screen = id }, text = { Text(label) })
+                                    Tab(selected = index == selected, onClick = { screen = id }, text = { TabLabel(label) })
                                 }
                             }
                         }
@@ -414,10 +418,16 @@ private fun ConnectionBar() {
     }
 }
 
-/** Devices using the relay since it started, each of which can be disconnected (and blocked). */
+/**
+ * Devices asking for approval and devices using the relay (each can be disconnected or blocked), or,
+ * with Show blocked on, the blocked devices, most recently blocked first.
+ */
 @Composable
 fun ClientsScreen(modifier: Modifier = Modifier) {
-    // "Last seen" is relative, so recompose now and then.
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { BlockedClients.load(context) }
+    var showBlocked by rememberSaveable { mutableStateOf(false) }
+    // "Last active" is relative, so recompose now and then.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -425,24 +435,50 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
             now = System.currentTimeMillis()
         }
     }
-    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Devices that used the relay since it started. Disconnect cuts a device off and blocks its IP " +
-                "address until the relay restarts, as players otherwise reconnect within seconds. Up to " +
-                "${ClientTracker.maxDevices} at a time can use the relay (Max concurrent clients in Settings). " +
-                "A device that " +
-                "changes its address gets past the block; to keep everyone out, untrust the network.",
+            "A new device must be approved before it can use the relay. Disconnect ends a device's " +
+                "connections and it must be approved again; Block refuses it until you unblock it. Blocks are " +
+                "by IP address, so a device that changes its address gets past one.",
             style = MaterialTheme.typography.bodySmall,
         )
-        if (!RelayState.running) Text("The relay is not running.")
-        else if (ClientTracker.clients.isEmpty()) Text("No devices have connected yet.")
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(ClientTracker.clients, key = { it.ip }) { client ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (showBlocked) "Blocked devices (${BlockedClients.entries.size})" else "Active devices",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text("Show blocked", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = showBlocked, onCheckedChange = { showBlocked = it })
+        }
+        if (showBlocked) {
+            if (BlockedClients.entries.isEmpty()) Text("No blocked devices.")
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(BlockedClients.entries, key = { it.ip }) { blocked ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(blocked.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "${blocked.ip} · blocked ${ago(now - blocked.blockedAt)}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        OutlinedButton(onClick = { BlockedClients.unblock(blocked.ip) }) { Text("Unblock") }
+                    }
+                }
+            }
+        } else {
+            if (!RelayState.running) Text("The relay is not running.")
+            else if (ClientTracker.clients.isEmpty()) Text("No devices have connected yet.")
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(ClientTracker.clients, key = { it.ip }) { client ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             client.name + if (client.thisPhone) " (this phone)" else "",
                             style = MaterialTheme.typography.bodyLarge,
@@ -451,7 +487,8 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
                             listOf(
                                 client.ip,
                                 when {
-                                    client.blocked -> "blocked"
+                                    client.status == ClientTracker.Status.PENDING -> "wants to connect"
+                                    client.status == ClientTracker.Status.DENIED -> "denied"
                                     client.connections > 0 ->
                                         "active · ${client.connections} connection" + if (client.connections > 1) "s" else ""
                                     else -> "last active ${ago(now - client.lastSeen)}"
@@ -460,11 +497,19 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
                             ).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall,
                         )
-                    }
-                    if (client.blocked) {
-                        OutlinedButton(onClick = { ClientTracker.unblock(client.ip) }) { Text("Unblock") }
-                    } else {
-                        Button(onClick = { ClientTracker.disconnect(client.ip) }) { Text("Disconnect") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (client.status == ClientTracker.Status.APPROVED) {
+                                OutlinedButton(onClick = { ClientTracker.disconnect(client.ip) }) { Text("Disconnect") }
+                            } else {
+                                Button(onClick = { ClientTracker.approve(client.ip) }) { Text("Approve") }
+                                if (client.status == ClientTracker.Status.PENDING) {
+                                    OutlinedButton(onClick = { ClientTracker.deny(client.ip) }) { Text("Deny") }
+                                }
+                            }
+                            if (!client.thisPhone) {
+                                OutlinedButton(onClick = { ClientTracker.block(client.ip) }) { Text("Block") }
+                            }
+                        }
                     }
                 }
             }
@@ -472,7 +517,18 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
     }
 }
 
-/** App settings. Changes are saved and take effect at once. */
+/** A tab title kept on one line: the font shrinks if the label would not fit. */
+@Composable
+private fun TabLabel(label: String) {
+    BasicText(
+        label,
+        maxLines = 1,
+        style = MaterialTheme.typography.labelLarge.copy(color = LocalContentColor.current),
+        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp),
+    )
+}
+
+/** App settings. Changes are saved, and a running relay reacts to them at once. */
 @Composable
 fun SettingsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
@@ -482,44 +538,32 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
     var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
     var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
-    fun setPhoneOnly(value: Boolean) {
-        if (value == phoneOnly) return
-        phoneOnly = value
-        RelayPrefs.savePhoneOnly(context, value)
-        // The sockets are bound per mode, so switching restarts a running relay.
-        if (RelayState.running) RelayService.start(context)
-    }
+    var serverName by remember { mutableStateOf(RelayPrefs.serverName(context)) }
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Share with", style = MaterialTheme.typography.titleMedium)
-            ChoiceRow(
-                selected = !phoneOnly,
-                title = "Devices on trusted Wi-Fi",
-                detail = "TVs and players on the same Wi-Fi find the relay and play through it.",
-            ) { setPhoneOnly(false) }
-            ChoiceRow(
-                selected = phoneOnly,
-                title = "Apps on this phone only",
-                detail = "For watching on the phone itself, in apps like VLC, Kodi or BubbleUPnP. The relay is " +
-                    "reachable only from inside the phone (127.0.0.1), on any network, and no other device can " +
-                    "see or reach it.",
-            ) { setPhoneOnly(true) }
-
-            Text("HTTPS", style = MaterialTheme.typography.titleMedium)
-            SwitchRow(
-                title = "Serve HTTPS to clients",
-                detail = if (serveTls) "Clients must accept the relay's self-signed certificate. Many TVs do not support HTTPS."
-                else "Clients connect over plain HTTP, like any DLNA server.",
-                checked = serveTls,
-            ) {
-                serveTls = it
-                RelayPrefs.saveServeTls(context, it)
-                // The listening socket is plain or TLS, so switching restarts a running relay.
-                if (RelayState.running) RelayService.start(context)
-            }
+            // The server connection: applies whoever the relay is shared with.
+            Text("Media server", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = serverName,
+                onValueChange = {
+                    serverName = it.take(64)
+                    RelayPrefs.saveServerName(context, serverName)
+                },
+                label = { Text("Name shown to devices") },
+                placeholder = { Text("Server's name + (VPN)") },
+                supportingText = {
+                    Text(
+                        "How the relayed server appears on TVs and in apps. Leave blank for the server's own " +
+                            "name with \" (VPN)\". Devices pick up a change the next time they read the server's " +
+                            "details; some cache names until you refresh their server list."
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             SwitchRow(
                 title = "Allow self-signed server certificate",
                 detail = (if (allowSelfSigned) "The first certificate an https:// server shows is trusted; a different one later is refused."
@@ -542,76 +586,123 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 ) { Text("Forget saved certificate of ${savedUrl.host}") }
             }
 
-            Text("Limits", style = MaterialTheme.typography.titleMedium)
-            val idleValue = idleMinutes.toIntOrNull()
-            val idleValid = idleValue != null && idleValue in RelayPrefs.IDLE_MINUTES_RANGE
-            OutlinedTextField(
-                value = idleMinutes,
-                onValueChange = { value ->
-                    idleMinutes = value.filter { it.isDigit() }.take(4)
-                    idleMinutes.toIntOrNull()?.takeIf { it in RelayPrefs.IDLE_MINUTES_RANGE }
-                        ?.let { RelayPrefs.saveIdleMinutes(context, it) }
-                },
-                label = { Text("Turn off after (minutes without clients)") },
-                placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
-                isError = !idleValid,
-                supportingText = {
-                    Text(
-                        if (!idleValid) "Enter ${RelayPrefs.IDLE_MINUTES_RANGE.first} to ${RelayPrefs.IDLE_MINUTES_RANGE.last} minutes"
-                        else "So the relay is never left on by accident: once no client is connected, after this " +
-                            "long it stops " +
-                            "completely, and you get a notification. It stays off until you tap Start. " +
-                            "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val clientIdleValid = idleClientMinutes.toIntOrNull()?.let { it in RelayPrefs.IDLE_CLIENT_MINUTES_RANGE } == true
-            OutlinedTextField(
-                value = idleClientMinutes,
-                onValueChange = { value ->
-                    idleClientMinutes = value.filter { it.isDigit() }.take(4)
-                    idleClientMinutes.toIntOrNull()?.takeIf { it in RelayPrefs.IDLE_CLIENT_MINUTES_RANGE }?.let {
-                        RelayPrefs.saveIdleClientMinutes(context, it)
-                        ClientTracker.idleClientTimeoutMs = it * 60_000L
-                    }
-                },
-                label = { Text("Idle client timeout (minutes)") },
-                placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES}") },
-                isError = !clientIdleValid,
-                supportingText = {
-                    Text(
-                        if (!clientIdleValid) "Enter 0 to ${RelayPrefs.IDLE_CLIENT_MINUTES_RANGE.last} minutes"
-                        else "A client with no activity (requests or data) for this long stops counting as " +
-                            "connected, and an open connection it holds is closed. 0 = no timeout. " +
-                            "Default ${RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES}. Applies at once."
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text("Max concurrent clients: $maxClients", style = MaterialTheme.typography.bodyLarge)
-            Slider(
-                value = maxClients.toFloat(),
-                onValueChange = { value ->
-                    maxClients = value.roundToInt().coerceIn(RelayPrefs.MAX_CLIENTS_RANGE)
-                    RelayPrefs.saveMaxClients(context, maxClients)
-                    ClientTracker.maxDevices = maxClients
-                },
-                valueRange = RelayPrefs.MAX_CLIENTS_RANGE.first.toFloat()..RelayPrefs.MAX_CLIENTS_RANGE.last.toFloat(),
-                steps = RelayPrefs.MAX_CLIENTS_RANGE.last - RelayPrefs.MAX_CLIENTS_RANGE.first - 1,
-            )
-            Text(
-                "How many devices may use the relay at the same time. A device counts while it is a connected " +
-                    "client (see Idle client timeout); others are refused until one frees up. Default " +
-                    "${RelayPrefs.DEFAULT_MAX_CLIENTS}. Applies at once.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Text("Share with", style = MaterialTheme.typography.titleMedium)
+            ChoiceRow(
+                selected = !phoneOnly,
+                title = "Devices on trusted Wi-Fi",
+                detail = "TVs and players on the same Wi-Fi find the relay and play through it, once you approve them.",
+            ) {
+                phoneOnly = false
+                RelayPrefs.savePhoneOnly(context, false)
+            }
+            ChoiceRow(
+                selected = phoneOnly,
+                title = "Apps on this phone only",
+                detail = "For watching on the phone itself, in apps like VLC, Kodi or BubbleUPnP. The relay is " +
+                    "reachable only from inside the phone (127.0.0.1), on any network, and no other device can " +
+                    "see or reach it, so the options below do not apply.",
+            ) {
+                phoneOnly = true
+                RelayPrefs.savePhoneOnly(context, true)
+            }
+
+            if (!phoneOnly) {
+                Text("HTTPS", style = MaterialTheme.typography.titleMedium)
+                SwitchRow(
+                    title = "Serve HTTPS to clients",
+                    detail = if (serveTls) "Clients must accept the relay's self-signed certificate. Many TVs do not support HTTPS."
+                    else "Clients connect over plain HTTP, like any DLNA server.",
+                    checked = serveTls,
+                ) {
+                    serveTls = it
+                    RelayPrefs.saveServeTls(context, it)
+                }
+
+                Text("Limits", style = MaterialTheme.typography.titleMedium)
+                val idleValid = idleMinutes.toIntOrNull()?.let { it in RelayPrefs.IDLE_MINUTES_RANGE } == true
+                OutlinedTextField(
+                    value = idleMinutes,
+                    onValueChange = { value ->
+                        idleMinutes = value.filter { it.isDigit() }.take(4)
+                        idleMinutes.toIntOrNull()?.takeIf { it in RelayPrefs.IDLE_MINUTES_RANGE }
+                            ?.let { RelayPrefs.saveIdleMinutes(context, it) }
+                    },
+                    label = { Text("Turn off after (minutes without clients)") },
+                    placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
+                    isError = !idleValid,
+                    supportingText = {
+                        Text(
+                            if (!idleValid) "Enter ${RelayPrefs.IDLE_MINUTES_RANGE.first} to ${RelayPrefs.IDLE_MINUTES_RANGE.last} minutes"
+                            else "So the relay is never left on by accident: once no client is connected, after " +
+                                "this long it stops completely, and you get a notification. It stays off until " +
+                                "you tap Start. Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val clientIdleValid = idleClientMinutes.toIntOrNull()?.let { it in RelayPrefs.IDLE_CLIENT_MINUTES_RANGE } == true
+                OutlinedTextField(
+                    value = idleClientMinutes,
+                    onValueChange = { value ->
+                        idleClientMinutes = value.filter { it.isDigit() }.take(4)
+                        idleClientMinutes.toIntOrNull()?.takeIf { it in RelayPrefs.IDLE_CLIENT_MINUTES_RANGE }
+                            ?.let { RelayPrefs.saveIdleClientMinutes(context, it) }
+                    },
+                    label = { Text("Idle client timeout (minutes)") },
+                    placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES}") },
+                    isError = !clientIdleValid,
+                    supportingText = {
+                        Text(
+                            if (!clientIdleValid) "Enter 0 to ${RelayPrefs.IDLE_CLIENT_MINUTES_RANGE.last} minutes"
+                            else "A client with no activity (requests or data) for this long stops counting as " +
+                                "connected, and an open connection it holds is closed. 0 = no timeout. " +
+                                "Default ${RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES}."
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Max concurrent clients: $maxClients", style = MaterialTheme.typography.bodyLarge)
+                Slider(
+                    value = maxClients.toFloat(),
+                    onValueChange = { value ->
+                        val clamped = value.roundToInt().coerceIn(RelayPrefs.MAX_CLIENTS_RANGE)
+                        if (clamped != maxClients) {
+                            maxClients = clamped
+                            RelayPrefs.saveMaxClients(context, clamped)
+                        }
+                    },
+                    valueRange = RelayPrefs.MAX_CLIENTS_RANGE.first.toFloat()..RelayPrefs.MAX_CLIENTS_RANGE.last.toFloat(),
+                    steps = RelayPrefs.MAX_CLIENTS_RANGE.last - RelayPrefs.MAX_CLIENTS_RANGE.first - 1,
+                )
+                Text(
+                    "How many devices may use the relay at the same time. A device counts while it is a connected " +
+                        "client (see Idle client timeout); others are refused until one frees up. Lowering it " +
+                        "disconnects the most recently approved ones. Default ${RelayPrefs.DEFAULT_MAX_CLIENTS}.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Text("About", style = MaterialTheme.typography.titleMedium)
+            Text(appInfo(context), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
         }
     }
+}
+
+/** Version and signing key, to check which build is installed and that updates will apply. */
+private fun appInfo(context: Context): String {
+    val info = context.packageManager.getPackageInfo(
+        context.packageName,
+        android.content.pm.PackageManager.PackageInfoFlags.of(android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+    )
+    val signer = info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    val fingerprint = signer?.let {
+        java.security.MessageDigest.getInstance("SHA-256").digest(it).joinToString(":") { b -> "%02X".format(b) }
+    } ?: "unknown"
+    return "Version ${info.versionName} (build ${info.longVersionCode})\nSigning key SHA-256:\n$fingerprint"
 }
 
 @Composable
