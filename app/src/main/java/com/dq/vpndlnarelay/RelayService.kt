@@ -31,16 +31,18 @@ class RelayService : Service() {
     @Volatile private var phoneOnly = false
     /** When the relay was (re)started; the idle timeout counts from here or the last client. */
     @Volatile private var startedAt = 0L
+    private var prefsListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
+    private var lanWasAllowed: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DISCONNECT_CLIENT) {
-            intent.getStringExtra(EXTRA_IP)?.let {
-                ClientTracker.disconnect(it)
-                getSystemService(NotificationManager::class.java).cancel(clientNotificationId(it))
-            }
-            return START_STICKY
+        // Answers to a connection request, from its notification.
+        val ip = intent?.getStringExtra(EXTRA_IP)
+        when (intent?.action) {
+            ACTION_APPROVE -> { ip?.let(ClientTracker::approve); return START_STICKY }
+            ACTION_DENY -> { ip?.let(ClientTracker::deny); return START_STICKY }
+            ACTION_BLOCK -> { ip?.let(ClientTracker::block); return START_STICKY }
         }
         if (intent?.action == ACTION_STOP || intent?.action == ACTION_EXIT) {
             shutdown()
@@ -53,15 +55,24 @@ class RelayService : Service() {
         this.phoneOnly = phoneOnly
         lastStatus = "Starting…"
         startedAt = System.currentTimeMillis()
+        ClientTracker.reset()
+        // Sharing with apps on this phone only: nothing outside can reach it, so no approval,
+        // limits, idle timeouts or automatic turn-off.
+        ClientTracker.restricted = !phoneOnly
         ClientTracker.maxDevices = RelayPrefs.maxClients(this)
         ClientTracker.idleClientTimeoutMs = RelayPrefs.idleClientMinutes(this) * 60_000L
+        BlockedClients.load(this)
+        prefsListener?.let { RelayPrefs.unregister(this, it) }
+        prefsListener = RelayPrefs.register(this, ::settingChanged)
         getSystemService(NotificationManager::class.java).cancel(IDLE_NOTIFICATION_ID)
         createChannel()
         startInForeground()
         TrustedNetworks.load(this)
         // Keep the notification's Wi-Fi line current as the network or its trust changes.
-        RelayState.networkListener = { if (RelayState.running) refreshNotification() }
-        ClientTracker.onNewClient = { notifyClient(it) }
+        lanWasAllowed = null
+        RelayState.networkListener = { if (RelayState.running) networkChanged() }
+        ClientTracker.onApprovalNeeded = ::notifyApprovalNeeded
+        ClientTracker.onApprovalDone = { getSystemService(NotificationManager::class.java).cancel(clientNotificationId(it)) }
         // The count changes on connections, and also as devices age out of the "connected" window.
         ClientTracker.onChanged = ::refreshClientCount
         main.removeCallbacks(clientCountTick)
@@ -279,6 +290,7 @@ class RelayService : Service() {
      * it is never left on by accident. Only the user can start it again. Main thread.
      */
     private fun stopIfIdle(): Boolean {
+        if (phoneOnly) return false
         val minutes = RelayPrefs.idleMinutes(this)
         // Never idle while a client is connected; the countdown starts once none is.
         val idleSince = maxOf(startedAt, ClientTracker.lastConnected())
@@ -352,7 +364,9 @@ class RelayService : Service() {
 
     private fun shutdown() {
         RelayState.networkListener = null
-        ClientTracker.onNewClient = null
+        prefsListener?.let { RelayPrefs.unregister(this, it) }
+        prefsListener = null
+        ClientTracker.onApprovalNeeded = null
         ClientTracker.onChanged = null
         main.removeCallbacks(clientCountTick)
         ClientTracker.reset()
@@ -387,34 +401,64 @@ class RelayService : Service() {
             NotificationChannel(ALERTS_CHANNEL_ID, "Relay stopped", NotificationManager.IMPORTANCE_DEFAULT)
                 .apply { description = "The relay turned itself off after a time without clients" }
         )
+        // High importance: the device is kept waiting until the user answers.
         manager.createNotificationChannel(
-            NotificationChannel(CLIENTS_CHANNEL_ID, "Device connections", NotificationManager.IMPORTANCE_DEFAULT)
-                .apply { description = "A device started using the relay" }
+            NotificationChannel(APPROVALS_CHANNEL_ID, "Connection requests", NotificationManager.IMPORTANCE_HIGH)
+                .apply { description = "A device asks to use the relay" }
         )
     }
 
-    /** Tells the user a device started using the relay, with a button to disconnect it. */
-    private fun notifyClient(client: ClientTracker.Client) {
-        RelayState.log("${client.name} (${client.ip}) connected")
+    /** Asks the user whether a device may use the relay: Approve, Deny or Block. */
+    private fun notifyApprovalNeeded(client: ClientTracker.Client) {
+        RelayState.log("${client.name} (${client.ip}) wants to connect")
         val id = clientNotificationId(client.ip)
         val open = PendingIntent.getActivity(
             this, id, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_SCREEN, MainActivity.SCREEN_CLIENTS),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val disconnect = PendingIntent.getService(
-            this, id,
-            Intent(this, RelayService::class.java).setAction(ACTION_DISCONNECT_CLIENT).putExtra(EXTRA_IP, client.ip),
+        fun answer(action: String, code: Int) = PendingIntent.getService(
+            this, id * 4 + code,
+            Intent(this, RelayService::class.java).setAction(action).putExtra(EXTRA_IP, client.ip),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notification = Notification.Builder(this, CLIENTS_CHANNEL_ID)
+        val notification = Notification.Builder(this, APPROVALS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_relay)
-            .setContentTitle("${client.name} connected")
-            .setContentText("${client.ip} is using the DLNA relay")
+            .setContentTitle("${client.name} wants to connect")
+            .setContentText("${client.ip} wants to connect to the DLNA relay")
             .setContentIntent(open)
-            .setAutoCancel(true)
-            .addAction(Notification.Action.Builder(null, "Disconnect", disconnect).build())
+            .setCategory(Notification.CATEGORY_CALL)
+            .addAction(Notification.Action.Builder(null, "Approve", answer(ACTION_APPROVE, 1)).build())
+            .addAction(Notification.Action.Builder(null, "Deny", answer(ACTION_DENY, 2)).build())
+            .addAction(Notification.Action.Builder(null, "Block", answer(ACTION_BLOCK, 3)).build())
             .build()
         getSystemService(NotificationManager::class.java).notify(id, notification)
+    }
+
+    /** Reacts to a setting changed while the relay runs. Main thread. */
+    private fun settingChanged(key: String) {
+        when (key) {
+            RelayPrefs.KEY_MAX_CLIENTS -> {
+                ClientTracker.maxDevices = RelayPrefs.maxClients(this)
+                ClientTracker.enforceLimit()
+            }
+            RelayPrefs.KEY_IDLE_CLIENT_MINUTES -> {
+                ClientTracker.idleClientTimeoutMs = RelayPrefs.idleClientMinutes(this) * 60_000L
+                ClientTracker.disconnectIdle()
+            }
+            RelayPrefs.KEY_IDLE_MINUTES -> if (stopIfIdle()) main.removeCallbacks(clientCountTick)
+            // Sockets, TLS and the server connection are set up per mode, so these restart the relay.
+            RelayPrefs.KEY_PHONE_ONLY, RelayPrefs.KEY_SERVE_TLS, RelayPrefs.KEY_ALLOW_SELF_SIGNED -> start(this)
+        }
+    }
+
+    /** On a network change: update the notification, and cut everyone off if it is no longer trusted. */
+    private fun networkChanged() {
+        refreshNotification()
+        if (phoneOnly) return
+        val network = WifiWatcher.current
+        val allowed = network != null && TrustedNetworks.isTrusted(network)
+        if (lanWasAllowed == true && !allowed) ClientTracker.disconnectAll("Network no longer trusted, disconnected")
+        lanWasAllowed = allowed
     }
 
     private fun clientNotificationId(ip: String) = CLIENT_NOTIFICATION_BASE + (ip.hashCode() and 0xFFFF)
@@ -448,9 +492,11 @@ class RelayService : Service() {
     companion object {
         private const val ACTION_STOP = "com.dq.vpndlnarelay.STOP"
         private const val ACTION_EXIT = "com.dq.vpndlnarelay.EXIT"
-        private const val ACTION_DISCONNECT_CLIENT = "com.dq.vpndlnarelay.DISCONNECT_CLIENT"
+        private const val ACTION_APPROVE = "com.dq.vpndlnarelay.APPROVE"
+        private const val ACTION_DENY = "com.dq.vpndlnarelay.DENY"
+        private const val ACTION_BLOCK = "com.dq.vpndlnarelay.BLOCK"
         private const val EXTRA_IP = "ip"
-        private const val CLIENTS_CHANNEL_ID = "clients"
+        private const val APPROVALS_CHANNEL_ID = "approvals"
         private const val CLIENT_NOTIFICATION_BASE = 1000
         private const val CLIENT_COUNT_TICK_MS = 15_000L
         private const val ALERTS_CHANNEL_ID = "alerts"

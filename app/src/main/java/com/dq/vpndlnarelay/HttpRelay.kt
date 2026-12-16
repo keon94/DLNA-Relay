@@ -89,8 +89,9 @@ class HttpRelay(
                 client.soTimeout = 0
                 val requestLine = head.first().split(" ", limit = 3)
                 if (requestLine.size < 3) return
-                // Tracked from here on, so the device can be listed and disconnected; null if blocked.
-                val output = ClientTracker.connected(client, header(head.drop(1), "User-Agent")) ?: return
+                // Tracked from here on, so the device can be listed and disconnected. A new device waits
+                // here for the user's approval; null if it is refused.
+                val output = ClientTracker.admit(client, header(head.drop(1), "User-Agent")) ?: return
                 try {
                     val relayAuthority = "${client.localAddress.hostAddress}:${client.localPort}"
                     handle(requestLine, head.drop(1), input, output, relayAuthority)

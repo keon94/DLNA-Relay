@@ -57,23 +57,34 @@ object RelayPrefs {
     private const val FILE = "relay"
     private const val KEY_HOST = "host"
     private const val KEY_PORT = "port"
-    private const val KEY_PHONE_ONLY = "phone_only"
+    const val KEY_PHONE_ONLY = "phone_only"
     private const val KEY_USE_URL = "use_url"
     private const val KEY_URL = "description_url"
-    private const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed"
-    private const val KEY_SERVE_TLS = "serve_tls"
+    const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed"
+    const val KEY_SERVE_TLS = "serve_tls"
     private const val KEY_PIN_PREFIX = "pin:"
-    private const val KEY_IDLE_MINUTES = "idle_minutes"
+    const val KEY_IDLE_MINUTES = "idle_minutes"
     const val DEFAULT_IDLE_MINUTES = 5
     val IDLE_MINUTES_RANGE = 1..1440
-    private const val KEY_IDLE_CLIENT_MINUTES = "idle_client_minutes"
+    const val KEY_IDLE_CLIENT_MINUTES = "idle_client_minutes"
     const val DEFAULT_IDLE_CLIENT_MINUTES = 5
     val IDLE_CLIENT_MINUTES_RANGE = 0..1440
-    private const val KEY_MAX_CLIENTS = "max_clients"
+    const val KEY_MAX_CLIENTS = "max_clients"
     const val DEFAULT_MAX_CLIENTS = 1
     val MAX_CLIENTS_RANGE = 1..5
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    /**
+     * Calls [onChange] (on the main thread) with the key of each setting that changes. Keep the
+     * returned listener to unregister it: SharedPreferences holds listeners weakly.
+     */
+    fun register(context: Context, onChange: (String) -> Unit) =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key -> key?.let(onChange) }
+            .also { prefs(context).registerOnSharedPreferenceChangeListener(it) }
+
+    fun unregister(context: Context, listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
 
     fun host(context: Context): String = prefs(context).getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST
     fun port(context: Context): Int = prefs(context).getInt(KEY_PORT, 0)
