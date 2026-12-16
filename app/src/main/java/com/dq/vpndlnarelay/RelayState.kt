@@ -50,6 +50,7 @@ object RelayPrefs {
     private const val KEY_URL = "description_url"
     private const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed"
     private const val KEY_SERVE_TLS = "serve_tls"
+    private const val KEY_PIN_PREFIX = "pin:"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -60,6 +61,17 @@ object RelayPrefs {
     fun url(context: Context): String = prefs(context).getString(KEY_URL, "") ?: ""
 
     fun allowSelfSigned(context: Context): Boolean = prefs(context).getBoolean(KEY_ALLOW_SELF_SIGNED, false)
+
+    /** The certificate fingerprint pinned for a self-signed HTTPS server at [authority] (host:port). */
+    fun pin(context: Context, authority: String): String? = prefs(context).getString("$KEY_PIN_PREFIX$authority", null)
+
+    fun savePin(context: Context, authority: String, fingerprint: String) {
+        prefs(context).edit().putString("$KEY_PIN_PREFIX$authority", fingerprint).apply()
+    }
+
+    fun forgetPin(context: Context, authority: String) {
+        prefs(context).edit().remove("$KEY_PIN_PREFIX$authority").apply()
+    }
 
     fun serveTls(context: Context): Boolean = prefs(context).getBoolean(KEY_SERVE_TLS, false)
 

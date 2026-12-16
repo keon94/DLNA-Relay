@@ -116,7 +116,7 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (parsedUrl?.https == true) {
+            if (parsedUrl != null && parsedUrl.https) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -124,7 +124,7 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                     Column(Modifier.weight(1f)) {
                         Text("Allow self-signed certificate", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            if (allowSelfSigned) "Encrypted, but the server's identity is not checked"
+                            if (allowSelfSigned) "The first certificate the server shows is trusted; a different one later is refused"
                             else "The server's certificate must be trusted by this phone",
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -136,6 +136,19 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                             RelayPrefs.saveAllowSelfSigned(context, it)
                         },
                     )
+                }
+                if (allowSelfSigned) {
+                    OutlinedButton(
+                        onClick = {
+                            val authority = "${parsedUrl.host}:${parsedUrl.port}"
+                            RelayPrefs.forgetPin(context, authority)
+                            RelayState.log("Forgot the saved certificate of $authority; the next one it shows will be trusted")
+                            if (RelayState.running) {
+                                save()
+                                RelayService.start(context)
+                            }
+                        },
+                    ) { Text("Forget saved certificate") }
                 }
             }
         } else {

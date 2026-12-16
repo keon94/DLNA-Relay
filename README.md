@@ -45,8 +45,11 @@ and servers that don't use Kodi's `/DeviceDescription.xml` path work too.
 
 Both `http://` and `https://` URLs work. With `https://` the phone talks TLS to the server, and the
 server's certificate must be trusted by the phone. Most home servers use a self-signed
-certificate; for those, turn on **Allow self-signed certificate**. The connection stays encrypted,
-but the server's identity is not checked.
+certificate; for those, turn on **Allow self-signed certificate**. The relay then trusts the
+certificate the server shows the first time (its SHA-256 fingerprint is written to the log) and
+refuses to connect if a different one ever appears, so nobody can later impersonate the server.
+If the server's certificate changed on purpose, tap **Forget saved certificate** to trust the new
+one.
 
 ### HTTPS to clients
 
