@@ -61,7 +61,10 @@ fun RelayScreen(modifier: Modifier = Modifier) {
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
     var useUrl by remember { mutableStateOf(RelayPrefs.useUrl(context)) }
     var url by remember { mutableStateOf(RelayPrefs.url(context)) }
-    val urlValid = DescriptionUrl.parse(url) != null
+    var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
+    var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
+    val parsedUrl = DescriptionUrl.parse(url)
+    val urlValid = parsedUrl != null
 
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
@@ -104,15 +107,50 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                 value = url,
                 onValueChange = { url = it },
                 label = { Text("Description URL") },
-                placeholder = { Text("http://10.0.0.5:8200/rootDesc.xml") },
+                placeholder = { Text("http(s)://10.0.0.5:8200/rootDesc.xml") },
                 isError = url.isNotBlank() && !urlValid,
                 supportingText = if (url.isNotBlank() && !urlValid) {
-                    { Text("Enter an http:// URL") }
+                    { Text("Enter an http:// or https:// URL") }
                 } else null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (parsedUrl != null && parsedUrl.https) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Allow self-signed certificate", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (allowSelfSigned) "The first certificate the server shows is trusted; a different one later is refused"
+                            else "The server's certificate must be trusted by this phone",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = allowSelfSigned,
+                        onCheckedChange = {
+                            allowSelfSigned = it
+                            RelayPrefs.saveAllowSelfSigned(context, it)
+                        },
+                    )
+                }
+                if (allowSelfSigned) {
+                    OutlinedButton(
+                        onClick = {
+                            val authority = "${parsedUrl.host}:${parsedUrl.port}"
+                            RelayPrefs.forgetPin(context, authority)
+                            RelayState.log("Forgot the saved certificate of $authority; the next one it shows will be trusted")
+                            if (RelayState.running) {
+                                save()
+                                RelayService.start(context)
+                            }
+                        },
+                    ) { Text("Forget saved certificate") }
+                }
+            }
         } else {
             OutlinedTextField(
                 value = host,
@@ -174,6 +212,28 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                     phoneOnly = it
                     RelayPrefs.savePhoneOnly(context, it)
                     // The sockets are bound per mode, so switching restarts a running relay.
+                    if (RelayState.running) RelayService.start(context)
+                },
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Serve HTTPS to clients", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (serveTls) "Clients must accept the relay's self-signed certificate"
+                    else "Clients connect over plain HTTP, like any DLNA server",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(
+                checked = serveTls,
+                onCheckedChange = {
+                    serveTls = it
+                    RelayPrefs.saveServeTls(context, it)
+                    // The listening socket is plain or TLS, so switching restarts a running relay.
                     if (RelayState.running) RelayService.start(context)
                 },
             )

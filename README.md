@@ -41,8 +41,27 @@ clash with the real server when both are visible.
 If you already know the server's device description URL (the `LOCATION` it advertises over SSDP,
 e.g. `http://10.0.0.5:8200/rootDesc.xml`), turn on **Use description URL** and paste it instead of
 an IP and port. The relay connects to exactly that host, port and path, so no port scan is needed
-and servers that don't use Kodi's `/DeviceDescription.xml` path work too. Only plain `http://` URLs
-are supported.
+and servers that don't use Kodi's `/DeviceDescription.xml` path work too.
+
+Both `http://` and `https://` URLs work. With `https://` the phone talks TLS to the server, and the
+server's certificate must be trusted by the phone. Most home servers use a self-signed
+certificate; for those, turn on **Allow self-signed certificate**. The relay then trusts the
+certificate the server shows the first time (its SHA-256 fingerprint is written to the log) and
+refuses to connect if a different one ever appears, so nobody can later impersonate the server.
+If the server's certificate changed on purpose, tap **Forget saved certificate** to trust the new
+one.
+
+### HTTPS to clients
+
+Clients on the Wi-Fi talk plain HTTP to the relay by default, as with any DLNA server. Turn on
+**Serve HTTPS to clients** to have the relay serve HTTPS instead; it advertises an `https://`
+location over SSDP and rewrites the server's links to `https://`. This works whether the server
+itself is reached over HTTP or HTTPS.
+
+The relay uses its own self-signed certificate (`CN=VPN DLNA Relay`), made once and kept, so
+clients have to accept it. It can't reuse the server's certificate, since the phone never has the
+server's private key. Many TVs and DLNA players don't support HTTPS at all, so leave this off unless
+your clients do.
 
 ### Only this phone
 
@@ -96,7 +115,8 @@ adds no wakeups. A Wi-Fi drop on the phone shows up as "No Wi-Fi network to shar
   local subnet are ignored.
 - The proxy only ever connects to the configured server IP and port.
 - Event subscriptions (`SUBSCRIBE`) are acknowledged locally and never forwarded.
-- Traffic between Wi-Fi clients and the phone is plain HTTP, as with any DLNA server.
+- Traffic between Wi-Fi clients and the phone is plain HTTP, as with any DLNA server, unless
+  **Serve HTTPS to clients** is on.
 
 ## Limitations
 
