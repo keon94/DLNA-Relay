@@ -78,7 +78,7 @@ class HttpRelay(
             client.use {
                 // The LAN listener is on every interface; only serve peers on a local network.
                 val allowed = if (phoneOnly) client.inetAddress.isLoopbackAddress
-                else LanInterfaces.sameLan(client.localAddress, client.inetAddress)
+                else LanInterfaces.sameLan(client.localAddress, client.inetAddress) && TrustedNetworks.allowsLan()
                 if (!allowed) return
                 client.soTimeout = CLIENT_HEAD_TIMEOUT_MS
                 client.tcpNoDelay = true

@@ -1,7 +1,10 @@
 package com.dq.vpndlnarelay
 
 import android.Manifest
+import android.content.Context
+import android.location.LocationManager
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -23,11 +27,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,8 +50,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             VPNDLNARelayTheme {
+                var showTrusted by rememberSaveable { mutableStateOf(false) }
+                BackHandler(enabled = showTrusted) { showTrusted = false }
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    RelayScreen(Modifier.padding(innerPadding))
+                    if (showTrusted) TrustedNetworksScreen(onBack = { showTrusted = false }, Modifier.padding(innerPadding))
+                    else RelayScreen(onOpenTrusted = { showTrusted = true }, Modifier.padding(innerPadding))
                 }
             }
         }
@@ -53,7 +62,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun RelayScreen(modifier: Modifier = Modifier) {
+fun RelayScreen(onOpenTrusted: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var host by remember { mutableStateOf(RelayPrefs.host(context)) }
     var port by remember { mutableStateOf(RelayPrefs.port(context).takeIf { it > 0 }?.toString().orEmpty()) }
@@ -66,9 +75,21 @@ fun RelayScreen(modifier: Modifier = Modifier) {
     val parsedUrl = DescriptionUrl.parse(url)
     val urlValid = parsedUrl != null
 
-    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    // Location is what lets Android reveal the Wi-Fi network's name and BSSID, for trusted networks.
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        WifiWatcher.start(context)
+    }
     LaunchedEffect(Unit) {
-        permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, ACCESS_LOCAL_NETWORK))
+        TrustedNetworks.load(context)
+        WifiWatcher.start(context)
+        permissions.launch(
+            arrayOf(
+                Manifest.permission.POST_NOTIFICATIONS,
+                ACCESS_LOCAL_NETWORK,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        )
     }
     // The service finds the port on its own when the saved one stops working.
     LaunchedEffect(RelayState.discoveredPort) {
@@ -81,7 +102,11 @@ fun RelayScreen(modifier: Modifier = Modifier) {
     }
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onOpenTrusted) { Text("Trusted networks") }
+        }
+        WifiTrustRow(phoneOnly)
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -261,5 +286,115 @@ fun RelayScreen(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** The current Wi-Fi network, whether the relay may be shared on it, and a Trust / Untrust button. */
+@Composable
+private fun WifiTrustRow(phoneOnly: Boolean) {
+    val context = LocalContext.current.applicationContext
+    val network = WifiWatcher.current
+    val trusted = network != null && TrustedNetworks.entries.containsKey(network.bssid)
+    var confirmOpen by remember { mutableStateOf<WifiNetwork?>(null) }
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                when {
+                    network != null -> "Wi-Fi: ${network.ssid}" + if (network.open) " (open)" else ""
+                    WifiWatcher.onHiddenWifi -> "Wi-Fi: unknown network"
+                    else -> "Not on Wi-Fi"
+                },
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                when {
+                    phoneOnly -> "Only this phone is on, so the network does not need to be trusted"
+                    trusted -> "Trusted: devices on this network can use the relay"
+                    network != null -> "Not trusted: the relay is blocked on this network"
+                    WifiWatcher.onHiddenWifi && !locationEnabled(context) ->
+                        "Turn on Location so the app can tell which Wi-Fi network this is"
+                    WifiWatcher.onHiddenWifi -> "Allow location access so the app can tell which Wi-Fi network this is"
+                    else -> "The relay is shared only on trusted Wi-Fi networks"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (network != null) {
+            if (trusted) {
+                OutlinedButton(onClick = { TrustedNetworks.remove(context, network.bssid) }) { Text("Untrust network") }
+            } else {
+                Button(
+                    onClick = { if (network.open) confirmOpen = network else TrustedNetworks.trust(context, network) },
+                ) { Text("Trust network") }
+            }
+        }
+    }
+
+    confirmOpen?.let { open ->
+        AlertDialog(
+            onDismissRequest = { confirmOpen = null },
+            title = { Text("Trust an open network?") },
+            text = {
+                Text(
+                    "“${open.ssid}” is an open Wi-Fi network: anyone nearby can join it. While the relay " +
+                        "is on, they can browse and play your whole media library, and DLNA has no password."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    TrustedNetworks.trust(context, open)
+                    confirmOpen = null
+                }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { confirmOpen = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Lists the trusted networks, each removable. */
+@Composable
+fun TrustedNetworksScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { TrustedNetworks.load(context) }
+    val current = WifiWatcher.current?.bssid
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Back") }
+            Text("Trusted networks", style = MaterialTheme.typography.headlineSmall)
+        }
+        Text(
+            "The relay is only shared with other devices while the phone is on one of these Wi-Fi access " +
+                "points. Everywhere else it refuses connections and does not answer discovery.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val entries = TrustedNetworks.entries.toList().sortedBy { it.second.lowercase() }
+        if (entries.isEmpty()) {
+            Text("No trusted networks yet. Use “Trust network” on the main screen while connected to one.")
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(entries, key = { it.first }) { (bssid, ssid) ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(ssid, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            bssid + if (bssid == current) " · connected" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    OutlinedButton(onClick = { TrustedNetworks.remove(context, bssid) }) { Text("Remove") }
+                }
+            }
+        }
+    }
+}
+
+private fun locationEnabled(context: Context) =
+    context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
 
 private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
