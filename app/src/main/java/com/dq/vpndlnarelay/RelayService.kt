@@ -54,6 +54,7 @@ class RelayService : Service() {
         lastStatus = "Starting…"
         startedAt = System.currentTimeMillis()
         ClientTracker.maxDevices = RelayPrefs.maxClients(this)
+        ClientTracker.idleClientTimeoutMs = RelayPrefs.idleClientMinutes(this) * 60_000L
         getSystemService(NotificationManager::class.java).cancel(IDLE_NOTIFICATION_ID)
         createChannel()
         startInForeground()
@@ -265,6 +266,8 @@ class RelayService : Service() {
     @Volatile private var clientCount = 0
     private val clientCountTick = object : Runnable {
         override fun run() {
+            ClientTracker.disconnectIdle()
+            ClientTracker.refresh()
             refreshClientCount()
             if (stopIfIdle()) return
             main.postDelayed(this, CLIENT_COUNT_TICK_MS)
@@ -309,7 +312,7 @@ class RelayService : Service() {
 
     /** Updates the notification when the number of connected devices changes. Main thread. */
     private fun refreshClientCount() {
-        val count = ClientNames.connectedCount(ClientTracker.clients, System.currentTimeMillis())
+        val count = ClientTracker.connectedCount()
         if (count == clientCount) return
         clientCount = count
         if (RelayState.running) refreshNotification()

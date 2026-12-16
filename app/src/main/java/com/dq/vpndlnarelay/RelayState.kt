@@ -66,6 +66,9 @@ object RelayPrefs {
     private const val KEY_IDLE_MINUTES = "idle_minutes"
     const val DEFAULT_IDLE_MINUTES = 5
     val IDLE_MINUTES_RANGE = 1..1440
+    private const val KEY_IDLE_CLIENT_MINUTES = "idle_client_minutes"
+    const val DEFAULT_IDLE_CLIENT_MINUTES = 5
+    val IDLE_CLIENT_MINUTES_RANGE = 0..1440
     private const val KEY_MAX_CLIENTS = "max_clients"
     const val DEFAULT_MAX_CLIENTS = 1
     val MAX_CLIENTS_RANGE = 1..5
@@ -94,6 +97,14 @@ object RelayPrefs {
     /** Minutes without clients before the relay turns itself off. There is no "never", by design. */
     fun idleMinutes(context: Context): Int =
         prefs(context).getInt(KEY_IDLE_MINUTES, DEFAULT_IDLE_MINUTES).coerceIn(IDLE_MINUTES_RANGE)
+
+    /** Minutes without activity before a client counts as gone and its connection is closed; 0 = never. */
+    fun idleClientMinutes(context: Context): Int =
+        prefs(context).getInt(KEY_IDLE_CLIENT_MINUTES, DEFAULT_IDLE_CLIENT_MINUTES).coerceIn(IDLE_CLIENT_MINUTES_RANGE)
+
+    fun saveIdleClientMinutes(context: Context, minutes: Int) {
+        prefs(context).edit().putInt(KEY_IDLE_CLIENT_MINUTES, minutes.coerceIn(IDLE_CLIENT_MINUTES_RANGE)).apply()
+    }
 
     /** Devices that may use the relay at the same time. */
     fun maxClients(context: Context): Int =
