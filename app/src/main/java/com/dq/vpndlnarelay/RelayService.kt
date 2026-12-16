@@ -1,5 +1,6 @@
 package com.dq.vpndlnarelay
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -34,7 +35,9 @@ class RelayService : Service() {
             return START_NOT_STICKY
         }
         createChannel()
-        startForeground(NOTIFICATION_ID, notification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        startInForeground()
+        TrustedNetworks.load(this)
+        WifiWatcher.start(this)
         acquireLocks()
         stopWorker()
         val phoneOnly = RelayPrefs.phoneOnly(this)
@@ -59,6 +62,26 @@ class RelayService : Service() {
             else relayLoop(RelayPrefs.host(this), RelayPrefs.port(this), phoneOnly, serveTls)
         }
         return START_STICKY
+    }
+
+    /**
+     * Runs as a location service too when allowed, so Android keeps revealing which Wi-Fi network
+     * this is (needed for trusted networks) while the screen is off. Android refuses that type
+     * without the location permission, or when the service is restarted from the background.
+     */
+    private fun startInForeground() {
+        val notification = notification("Starting…")
+        val withLocation = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        val canLocate = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (canLocate) {
+            try {
+                startForeground(NOTIFICATION_ID, notification, withLocation)
+                return
+            } catch (e: RuntimeException) {
+                RelayState.log("Cannot track the Wi-Fi network in the background: ${e.message}")
+            }
+        }
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
     }
 
     override fun onDestroy() {

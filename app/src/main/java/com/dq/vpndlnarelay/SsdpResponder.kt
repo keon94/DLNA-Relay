@@ -69,6 +69,7 @@ class SsdpResponder(
         val packet = DatagramPacket(ByteArray(2048), 2048)
         var lastRefresh = 0L
         var lastAlive = 0L
+        var wasAllowed = false
         while (running) {
             val now = System.nanoTime() / 1_000_000
             try {
@@ -76,7 +77,11 @@ class SsdpResponder(
                     lastRefresh = now
                     if (refreshInterfaces()) lastAlive = 0
                 }
-                if (now - lastAlive >= ALIVE_MS) {
+                // Announce straight away when the network becomes trusted, and never while it isn't.
+                val allowed = sharingAllowed()
+                if (allowed && !wasAllowed) lastAlive = 0
+                wasAllowed = allowed
+                if (allowed && now - lastAlive >= ALIVE_MS) {
                     lastAlive = now
                     notifyAll("ssdp:alive")
                 }
@@ -121,6 +126,7 @@ class SsdpResponder(
         val lines = String(packet.data, 0, packet.length, Charsets.ISO_8859_1).split("\r\n")
         if (!lines[0].startsWith("M-SEARCH")) return
         val st = lines.firstOrNull { it.startsWith("ST:", ignoreCase = true) }?.substringAfter(':')?.trim() ?: return
+        if (!sharingAllowed()) return
         val location = locationFor(packet.address) ?: return
         val matches = if (st == "ssdp:all") targets else targets.filter { it == st }
         for (target in matches) {
@@ -158,6 +164,9 @@ class SsdpResponder(
             }
         }
     }
+
+    /** Phone-only mode never leaves the phone; otherwise the Wi-Fi network must be trusted. */
+    private fun sharingAllowed() = phoneOnly || TrustedNetworks.allowsLan()
 
     /** Where to tell [peer] the relay is, or null when [peer] must not be answered at all. */
     private fun locationFor(peer: InetAddress): String? =

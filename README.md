@@ -32,9 +32,30 @@ clash with the real server when both are visible.
 ## Usage
 
 1. Connect the phone's VPN so the media server's IP is reachable.
-2. Enter the server's IP. Leave the port blank to auto-detect, or tap **Scan for port**.
-3. Tap **Start**. The status line shows the address the relay is shared at.
-4. Tap **Stop** in the app or in the notification to turn it off.
+2. On the Wi-Fi you want to share on, tap **Trust network** (see below).
+3. Enter the server's IP. Leave the port blank to auto-detect, or tap **Scan for port**.
+4. Tap **Start**. The status line shows the address the relay is shared at.
+5. Tap **Stop** in the app or in the notification to turn it off.
+
+### Trusted networks
+
+The relay is only shared on Wi-Fi networks you have trusted. On any other network it refuses every
+connection and does not answer or send discovery messages, so joining a café's Wi-Fi with the relay
+on does not expose your library. The log says when sharing is blocked and why.
+
+- **Trust network** on the main screen trusts the Wi-Fi the phone is on. For an open network (no
+  password, including "Enhanced Open"), it first warns that anyone nearby could use the relay.
+- Once trusted, the button becomes **Untrust network**, which removes it again.
+- **Trusted networks** (top right) lists every trusted network, each with a **Remove** button.
+- Networks are trusted per access point (BSSID), so a network with several access points, or a
+  mesh, needs each one trusted while connected to it.
+- **Only this phone** never leaves the phone, so it works on any network.
+- Connections already streaming when a network is untrusted finish; new ones are refused.
+
+Android only tells apps which Wi-Fi network they are on when they have the location permission and
+Location is turned on, so the app asks for it. While the relay runs, it also runs as a location
+foreground service so Android keeps telling it with the screen off. The app never reads your
+location.
 
 ### Description URL
 
@@ -108,8 +129,8 @@ adds no wakeups. A Wi-Fi drop on the phone shows up as "No Wi-Fi network to shar
 ## Security
 
 - **There is no authentication.** DLNA has none, so anyone on the same Wi-Fi can browse and play
-  the library while the relay is on. Do not turn it on on public or untrusted networks.
-  On such networks, use **Only this phone**.
+  the library while the relay is on. That is why it is only shared on trusted networks; on any
+  other network, use **Only this phone**.
 - The relay only serves peers on the same subnet as one of the phone's local interfaces.
   Connections arriving over cellular or the VPN are dropped, and SSDP probes from outside the
   local subnet are ignored.
