@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                     when (screen) {
                         SCREEN_TRUSTED -> TrustedNetworksScreen(onBack = back, Modifier.padding(innerPadding))
                         SCREEN_CLIENTS -> ClientsScreen(onBack = back, Modifier.padding(innerPadding))
+                        SCREEN_SETTINGS -> SettingsScreen(onBack = back, Modifier.padding(innerPadding))
                         else -> RelayScreen(onOpen = { screen = it }, Modifier.padding(innerPadding))
                     }
                 }
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
         const val SCREEN_MAIN = "main"
         const val SCREEN_TRUSTED = "trusted"
         const val SCREEN_CLIENTS = "clients"
+        const val SCREEN_SETTINGS = "settings"
     }
 }
 
@@ -143,6 +145,7 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
                 Text(if (active > 0) "Clients ($active active)" else "Clients")
             }
             OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_TRUSTED) }) { Text("Trusted networks") }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_SETTINGS) }) { Text("Settings") }
         }
         WifiTrustRow(phoneOnly)
         Row(
@@ -317,6 +320,19 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
+        if (RelayState.running && RelayState.discoveryPaused) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Discovery paused: no clients for a while. Devices that know the relay can still connect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = { RelayService.resumeDiscovery(context) }) { Text("Resume discovery") }
+            }
+        }
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             items(RelayState.log) { line ->
                 Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -449,8 +465,10 @@ fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             Text("Clients", style = MaterialTheme.typography.headlineSmall)
         }
         Text(
-            "Devices that used the relay since it started. Disconnect cuts a device off and blocks it until " +
-                "the relay restarts, as players otherwise reconnect within seconds.",
+            "Devices that used the relay since it started. Disconnect cuts a device off and blocks its IP " +
+                "address until the relay restarts, as players otherwise reconnect within seconds. At most " +
+                "${ClientTracker.MAX_DEVICES} devices can use the relay at once. A device that " +
+                "changes its address gets past the block; to keep everyone out, untrust the network.",
             style = MaterialTheme.typography.bodySmall,
         )
         if (!RelayState.running) Text("The relay is not running.")
@@ -488,6 +506,39 @@ fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 }
             }
         }
+    }
+}
+
+/** App settings. Changes are saved and take effect at once. */
+@Composable
+fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    var idleMinutes by remember { mutableStateOf(RelayPrefs.idleMinutes(context).toString()) }
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Back") }
+            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+        }
+        Text("Discovery", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = idleMinutes,
+            onValueChange = { value ->
+                idleMinutes = value.filter { it.isDigit() }.take(4)
+                idleMinutes.toIntOrNull()?.let { RelayPrefs.saveIdleMinutes(context, it) }
+            },
+            label = { Text("Pause discovery after (minutes without clients)") },
+            placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
+            supportingText = {
+                Text(
+                    "With no device connected for this long, the relay stops multicasting to save battery. " +
+                        "Any connection, or Resume discovery, turns it back on. 0 = never pause. " +
+                        "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

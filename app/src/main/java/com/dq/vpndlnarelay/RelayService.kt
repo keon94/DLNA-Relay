@@ -27,10 +27,15 @@ class RelayService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var lastStatus = "Starting…"
     @Volatile private var phoneOnly = false
+    @Volatile private var discoveryPaused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_RESUME_DISCOVERY) {
+            ssdp?.resume()
+            return START_STICKY
+        }
         if (intent?.action == ACTION_DISCONNECT_CLIENT) {
             intent.getStringExtra(EXTRA_IP)?.let {
                 ClientTracker.disconnect(it)
@@ -214,7 +219,10 @@ class RelayService : Service() {
                         "${relay.scheme}://${LanInterfaces.LOOPBACK}:${relay.port}${server.descriptionPath}"
                 )
             }
-            ssdp = SsdpResponder(relayUuid, relay.port, server.descriptionPath, relay.scheme, phoneOnly, RelayState::log) { addresses ->
+            ssdp = SsdpResponder(
+                relayUuid, relay.port, server.descriptionPath, relay.scheme, phoneOnly,
+                { RelayPrefs.idleMinutes(this) * 60_000L }, RelayState::log, ::discoveryPaused,
+            ) { addresses ->
                 // Phone-only mode serves on loopback, so its address does not follow the Wi-Fi.
                 if (!phoneOnly) report(
                     if (addresses.isEmpty()) "$sharing — waiting for Wi-Fi"
@@ -246,6 +254,18 @@ class RelayService : Service() {
         refreshNotification()
     }
 
+    /** Discovery paused for lack of clients (or resumed): hold the multicast lock only while needed. */
+    private fun discoveryPaused(paused: Boolean) {
+        discoveryPaused = paused
+        RelayState.setDiscoveryPaused(paused)
+        if (paused) {
+            multicastLock?.takeIf { it.isHeld }?.release()
+        } else {
+            multicastLock?.takeIf { !it.isHeld }?.acquire()
+        }
+        refreshNotification()
+    }
+
     private fun refreshNotification() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
     }
@@ -265,6 +285,7 @@ class RelayService : Service() {
     private fun stopServers() {
         ssdp?.stop()
         ssdp = null
+        if (discoveryPaused) discoveryPaused(false)
         http?.stop()
         http = null
     }
@@ -299,7 +320,8 @@ class RelayService : Service() {
     private fun releaseLocks() {
         wakeLock?.release()
         wakeLock = null
-        multicastLock?.release()
+        // It may already be released while discovery is paused.
+        multicastLock?.takeIf { it.isHeld }?.release()
         multicastLock = null
     }
 
@@ -340,7 +362,8 @@ class RelayService : Service() {
 
     private fun notification(): Notification {
         val network = networkLine()
-        val text = "$lastStatus\n$network"
+        val paused = if (discoveryPaused) "\nDiscovery paused: no clients for a while" else ""
+        val text = "$lastStatus\n$network$paused"
         val blocked = !phoneOnly && network.endsWith("blocked")
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
@@ -357,6 +380,16 @@ class RelayService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply {
+                if (discoveryPaused) {
+                    val resume = PendingIntent.getService(
+                        this@RelayService, 2,
+                        Intent(this@RelayService, RelayService::class.java).setAction(ACTION_RESUME_DISCOVERY),
+                        PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    addAction(Notification.Action.Builder(null, "Resume discovery", resume).build())
+                }
+            }
             .addAction(Notification.Action.Builder(null, "Exit", exit).build())
             .build()
     }
@@ -364,6 +397,7 @@ class RelayService : Service() {
     companion object {
         private const val ACTION_STOP = "com.dq.vpndlnarelay.STOP"
         private const val ACTION_EXIT = "com.dq.vpndlnarelay.EXIT"
+        private const val ACTION_RESUME_DISCOVERY = "com.dq.vpndlnarelay.RESUME_DISCOVERY"
         private const val ACTION_DISCONNECT_CLIENT = "com.dq.vpndlnarelay.DISCONNECT_CLIENT"
         private const val EXTRA_IP = "ip"
         private const val CLIENTS_CHANNEL_ID = "clients"
@@ -376,6 +410,12 @@ class RelayService : Service() {
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, RelayService::class.java))
+        }
+
+        fun resumeDiscovery(context: Context) {
+            if (RelayState.running) {
+                context.startService(Intent(context, RelayService::class.java).setAction(ACTION_RESUME_DISCOVERY))
+            }
         }
 
         fun stop(context: Context) {
