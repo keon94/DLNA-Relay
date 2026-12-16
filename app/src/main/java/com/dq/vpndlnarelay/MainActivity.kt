@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -43,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.dq.vpndlnarelay.ui.theme.VPNDLNARelayTheme
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
@@ -267,19 +270,6 @@ fun RelayScreen(modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
-        if (RelayState.running && RelayState.discoveryPaused) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Discovery paused: no clients for a while. Devices that know the relay can still connect.",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(onClick = { RelayService.resumeDiscovery(context) }) { Text("Resume discovery") }
-            }
-        }
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             items(RelayState.log) { line ->
                 Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -436,8 +426,9 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
             "Devices that used the relay since it started. Disconnect cuts a device off and blocks its IP " +
-                "address until the relay restarts, as players otherwise reconnect within seconds. At most " +
-                "${ClientTracker.MAX_DEVICES} devices can use the relay at once. A device that " +
+                "address until the relay restarts, as players otherwise reconnect within seconds. Up to " +
+                "${ClientTracker.maxDevices} at a time can use the relay (Max concurrent clients in Settings). " +
+                "A device that " +
                 "changes its address gets past the block; to keep everyone out, untrust the network.",
             style = MaterialTheme.typography.bodySmall,
         )
@@ -484,6 +475,7 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
 fun SettingsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var idleMinutes by remember { mutableStateOf(RelayPrefs.idleMinutes(context).toString()) }
+    var maxClients by remember { mutableIntStateOf(RelayPrefs.maxClients(context)) }
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
     var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
     var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
@@ -547,25 +539,47 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 ) { Text("Forget saved certificate of ${savedUrl.host}") }
             }
 
-            Text("Discovery", style = MaterialTheme.typography.titleMedium)
+            Text("Limits", style = MaterialTheme.typography.titleMedium)
+            val idleValue = idleMinutes.toIntOrNull()
+            val idleValid = idleValue != null && idleValue in RelayPrefs.IDLE_MINUTES_RANGE
             OutlinedTextField(
                 value = idleMinutes,
                 onValueChange = { value ->
                     idleMinutes = value.filter { it.isDigit() }.take(4)
-                    idleMinutes.toIntOrNull()?.let { RelayPrefs.saveIdleMinutes(context, it) }
+                    idleMinutes.toIntOrNull()?.takeIf { it in RelayPrefs.IDLE_MINUTES_RANGE }
+                        ?.let { RelayPrefs.saveIdleMinutes(context, it) }
                 },
-                label = { Text("Pause discovery after (minutes without clients)") },
+                label = { Text("Turn off after (minutes without clients)") },
                 placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
+                isError = !idleValid,
                 supportingText = {
                     Text(
-                        "With no device connected for this long, the relay stops multicasting to save battery. " +
-                            "Any connection, or Resume discovery, turns it back on. 0 = never pause. " +
+                        if (!idleValid) "Enter ${RelayPrefs.IDLE_MINUTES_RANGE.first} to ${RelayPrefs.IDLE_MINUTES_RANGE.last} minutes"
+                        else "So the relay is never left on by accident: with no client for this long it stops " +
+                            "completely, and you get a notification. It stays off until you tap Start. " +
                             "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
                     )
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Max concurrent clients: $maxClients", style = MaterialTheme.typography.bodyLarge)
+            Slider(
+                value = maxClients.toFloat(),
+                onValueChange = { value ->
+                    maxClients = value.roundToInt().coerceIn(RelayPrefs.MAX_CLIENTS_RANGE)
+                    RelayPrefs.saveMaxClients(context, maxClients)
+                    ClientTracker.maxDevices = maxClients
+                },
+                valueRange = RelayPrefs.MAX_CLIENTS_RANGE.first.toFloat()..RelayPrefs.MAX_CLIENTS_RANGE.last.toFloat(),
+                steps = RelayPrefs.MAX_CLIENTS_RANGE.last - RelayPrefs.MAX_CLIENTS_RANGE.first - 1,
+            )
+            Text(
+                "How many devices may use the relay at the same time. A device counts while it streams or for " +
+                    "2 minutes after its last request; others are refused until one frees up. Default " +
+                    "${RelayPrefs.DEFAULT_MAX_CLIENTS}. Applies at once.",
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }

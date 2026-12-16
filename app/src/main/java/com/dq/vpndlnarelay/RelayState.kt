@@ -23,9 +23,6 @@ object RelayState {
     /** True while the relay is connected to the media server and serving it. */
     var serverConnected by mutableStateOf(false)
         private set
-    /** True while discovery is paused because no device used the relay for a while. */
-    var discoveryPaused by mutableStateOf(false)
-        private set
     val log = mutableStateListOf<String>()
 
     private val main = Handler(Looper.getMainLooper())
@@ -35,7 +32,6 @@ object RelayState {
     fun setStatus(value: String) = main.post { status = value }
     fun setDiscoveredPort(value: Int) = main.post { discoveredPort = value }
     fun setServerConnected(value: Boolean) = main.post { serverConnected = value }
-    fun setDiscoveryPaused(value: Boolean) = main.post { discoveryPaused = value }
 
     /** Called (on the main thread) when the Wi-Fi network or the trusted list changes. */
     @Volatile var networkListener: (() -> Unit)? = null
@@ -69,6 +65,10 @@ object RelayPrefs {
     private const val KEY_PIN_PREFIX = "pin:"
     private const val KEY_IDLE_MINUTES = "idle_minutes"
     const val DEFAULT_IDLE_MINUTES = 5
+    val IDLE_MINUTES_RANGE = 1..1440
+    private const val KEY_MAX_CLIENTS = "max_clients"
+    const val DEFAULT_MAX_CLIENTS = 1
+    val MAX_CLIENTS_RANGE = 1..5
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -91,11 +91,20 @@ object RelayPrefs {
         prefs(context).edit().remove("$KEY_PIN_PREFIX$authority").apply()
     }
 
-    /** Minutes without clients before discovery pauses; 0 = never. */
-    fun idleMinutes(context: Context): Int = prefs(context).getInt(KEY_IDLE_MINUTES, DEFAULT_IDLE_MINUTES)
+    /** Minutes without clients before the relay turns itself off. There is no "never", by design. */
+    fun idleMinutes(context: Context): Int =
+        prefs(context).getInt(KEY_IDLE_MINUTES, DEFAULT_IDLE_MINUTES).coerceIn(IDLE_MINUTES_RANGE)
+
+    /** Devices that may use the relay at the same time. */
+    fun maxClients(context: Context): Int =
+        prefs(context).getInt(KEY_MAX_CLIENTS, DEFAULT_MAX_CLIENTS).coerceIn(MAX_CLIENTS_RANGE)
+
+    fun saveMaxClients(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_MAX_CLIENTS, value.coerceIn(MAX_CLIENTS_RANGE)).apply()
+    }
 
     fun saveIdleMinutes(context: Context, minutes: Int) {
-        prefs(context).edit().putInt(KEY_IDLE_MINUTES, minutes).apply()
+        prefs(context).edit().putInt(KEY_IDLE_MINUTES, minutes.coerceIn(IDLE_MINUTES_RANGE)).apply()
     }
 
     fun serveTls(context: Context): Boolean = prefs(context).getBoolean(KEY_SERVE_TLS, false)
