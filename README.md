@@ -27,8 +27,7 @@ absolute URLs that only work on its own network. The app bridges both:
   screen.
 
 The relay advertises its own device ID and appends " (VPN)" to the server name, so it does not
-clash with the real server when both are visible. To show another name, set **Settings → Name
-shown to devices**; devices pick it up the next time they read the server's details (some cache
+clash with the real server when both are visible. To show another name, set **Server name shown to devices** on the **Main** tab; devices pick it up the next time they read the server's details (some cache
 names until their server list is refreshed).
 
 ## Usage
@@ -59,7 +58,11 @@ on does not expose your library. The log says when sharing is blocked and why.
   served on the strength of the Wi-Fi being trusted.
 - **Share with: Apps on this phone only** (Settings) never leaves the phone, so it works on any
   network.
-- Connections already streaming when a network is untrusted finish; new ones are refused.
+- When the network stops being trusted (you untrust it, or the phone moves to another network or
+  access point), new requests are refused at once, and if it is still untrusted 15 seconds later
+  every client is disconnected. The grace period rides out the moments when Android briefly hides
+  the network's name or BSSID, which would otherwise look like an untrusted network. Changes of
+  network are written to the log.
 
 Android only tells apps which Wi-Fi network they are on when they have the location permission and
 Location is turned on, so the app asks for it. While the relay runs, it also runs as a location
@@ -152,7 +155,7 @@ relay runs disconnects the most recently approved devices beyond it.
 **Settings apply at once.** A running relay reacts to changes straight away: a lower client limit
 or a shorter idle client timeout disconnects the clients now beyond it, and changing who the relay
 is shared with, HTTPS to clients or the server certificate option restarts the relay. Untrusting
-the current network disconnects every client.
+the current network disconnects every client (after 15 seconds; see Trusted networks).
 
 ### Automatic turn-off
 
