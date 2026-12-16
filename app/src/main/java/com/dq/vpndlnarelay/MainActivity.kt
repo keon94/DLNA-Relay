@@ -150,12 +150,14 @@ fun RelayScreen(modifier: Modifier = Modifier) {
     val phoneOnly = remember { RelayPrefs.phoneOnly(context) }
     var useUrl by remember { mutableStateOf(RelayPrefs.useUrl(context)) }
     var url by remember { mutableStateOf(RelayPrefs.url(context)) }
+    var serverName by remember { mutableStateOf(RelayPrefs.serverName(context)) }
     val parsedUrl = DescriptionUrl.parse(url)
     val urlValid = parsedUrl != null
 
     // Location is what lets Android reveal the Wi-Fi network's name and BSSID, for trusted networks.
-    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        WifiWatcher.start(context)
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        // Android reveals the network only once location is allowed: read it again then.
+        if (granted[Manifest.permission.ACCESS_FINE_LOCATION] == true) WifiWatcher.start(context, reread = true)
     }
     LaunchedEffect(Unit) {
         TrustedNetworks.load(context)
@@ -181,6 +183,20 @@ fun RelayScreen(modifier: Modifier = Modifier) {
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         WifiTrustRow(phoneOnly)
+        OutlinedTextField(
+            value = serverName,
+            onValueChange = {
+                serverName = it.take(64)
+                RelayPrefs.saveServerName(context, serverName)
+            },
+            label = { Text("Server name shown to devices") },
+            placeholder = { Text("The server's name + (VPN)") },
+            supportingText = {
+                Text("Blank = the server's own name with \" (VPN)\". Applies at once; some TVs show a new name only after refreshing their server list.")
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -538,7 +554,6 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
     var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
     var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
-    var serverName by remember { mutableStateOf(RelayPrefs.serverName(context)) }
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -546,24 +561,6 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         ) {
             // The server connection: applies whoever the relay is shared with.
             Text("Media server", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = serverName,
-                onValueChange = {
-                    serverName = it.take(64)
-                    RelayPrefs.saveServerName(context, serverName)
-                },
-                label = { Text("Name shown to devices") },
-                placeholder = { Text("Server's name + (VPN)") },
-                supportingText = {
-                    Text(
-                        "How the relayed server appears on TVs and in apps. Leave blank for the server's own " +
-                            "name with \" (VPN)\". Devices pick up a change the next time they read the server's " +
-                            "details; some cache names until you refresh their server list."
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
             SwitchRow(
                 title = "Allow self-signed server certificate",
                 detail = (if (allowSelfSigned) "The first certificate an https:// server shows is trusted; a different one later is refused."
