@@ -29,15 +29,12 @@ class RelayService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var lastStatus = "Starting…"
     @Volatile private var phoneOnly = false
-    @Volatile private var discoveryPaused = false
+    /** When the relay was (re)started; the idle timeout counts from here or the last client. */
+    @Volatile private var startedAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_RESUME_DISCOVERY) {
-            ssdp?.resume()
-            return START_STICKY
-        }
         if (intent?.action == ACTION_DISCONNECT_CLIENT) {
             intent.getStringExtra(EXTRA_IP)?.let {
                 ClientTracker.disconnect(it)
@@ -55,6 +52,10 @@ class RelayService : Service() {
         val phoneOnly = RelayPrefs.phoneOnly(this)
         this.phoneOnly = phoneOnly
         lastStatus = "Starting…"
+        startedAt = System.currentTimeMillis()
+        ClientTracker.maxDevices = RelayPrefs.maxClients(this)
+        ClientTracker.idleClientTimeoutMs = RelayPrefs.idleClientMinutes(this) * 60_000L
+        getSystemService(NotificationManager::class.java).cancel(IDLE_NOTIFICATION_ID)
         createChannel()
         startInForeground()
         TrustedNetworks.load(this)
@@ -227,7 +228,7 @@ class RelayService : Service() {
             }
             ssdp = SsdpResponder(
                 relayUuid, relay.port, server.descriptionPath, relay.scheme, phoneOnly,
-                { RelayPrefs.idleMinutes(this) * 60_000L }, RelayState::log, ::discoveryPaused,
+                RelayState::log,
             ) { addresses ->
                 // Phone-only mode serves on loopback, so its address does not follow the Wi-Fi.
                 if (!phoneOnly) report(
@@ -261,30 +262,57 @@ class RelayService : Service() {
         refreshNotification()
     }
 
-    /** Discovery paused for lack of clients (or resumed): hold the multicast lock only while needed. */
-    private fun discoveryPaused(paused: Boolean) {
-        discoveryPaused = paused
-        RelayState.setDiscoveryPaused(paused)
-        if (paused) {
-            multicastLock?.takeIf { it.isHeld }?.release()
-        } else {
-            multicastLock?.takeIf { !it.isHeld }?.acquire()
-        }
-        refreshNotification()
-    }
-
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var clientCount = 0
     private val clientCountTick = object : Runnable {
         override fun run() {
+            ClientTracker.disconnectIdle()
+            ClientTracker.refresh()
             refreshClientCount()
+            if (stopIfIdle()) return
             main.postDelayed(this, CLIENT_COUNT_TICK_MS)
         }
     }
 
+    /**
+     * Security auto-off: after the idle timeout with no client, the relay shuts down completely so
+     * it is never left on by accident. Only the user can start it again. Main thread.
+     */
+    private fun stopIfIdle(): Boolean {
+        val minutes = RelayPrefs.idleMinutes(this)
+        // Never idle while a client is connected; the countdown starts once none is.
+        val idleSince = maxOf(startedAt, ClientTracker.lastConnected())
+        if (System.currentTimeMillis() - idleSince < minutes * 60_000L) return false
+        val message = "Stopped after $minutes min without clients"
+        RelayState.log("$message. Open the app and tap Start to turn it back on")
+        shutdown()
+        stopSelf()
+        RelayState.setStatus(message)
+        notifyIdleStop(minutes)
+        return true
+    }
+
+    private fun notifyIdleStop(minutes: Int) {
+        val open = PendingIntent.getActivity(
+            this, 3, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val text = "No device used the relay for $minutes min, so it turned itself off. " +
+            "It stays off until you open the app and tap Start."
+        val notification = Notification.Builder(this, ALERTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_relay)
+            .setContentTitle("DLNA relay stopped")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(IDLE_NOTIFICATION_ID, notification)
+    }
+
     /** Updates the notification when the number of connected devices changes. Main thread. */
     private fun refreshClientCount() {
-        val count = ClientNames.connectedCount(ClientTracker.clients, System.currentTimeMillis())
+        val count = ClientTracker.connectedCount()
         if (count == clientCount) return
         clientCount = count
         if (RelayState.running) refreshNotification()
@@ -310,7 +338,6 @@ class RelayService : Service() {
         RelayState.setServerConnected(false)
         ssdp?.stop()
         ssdp = null
-        if (discoveryPaused) discoveryPaused(false)
         http?.stop()
         http = null
     }
@@ -348,7 +375,7 @@ class RelayService : Service() {
     private fun releaseLocks() {
         wakeLock?.release()
         wakeLock = null
-        // It may already be released while discovery is paused.
+        // Guard against releasing a lock that is not held, which throws.
         multicastLock?.takeIf { it.isHeld }?.release()
         multicastLock = null
     }
@@ -356,6 +383,10 @@ class RelayService : Service() {
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Relay status", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(
+            NotificationChannel(ALERTS_CHANNEL_ID, "Relay stopped", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "The relay turned itself off after a time without clients" }
+        )
         manager.createNotificationChannel(
             NotificationChannel(CLIENTS_CHANNEL_ID, "Device connections", NotificationManager.IMPORTANCE_DEFAULT)
                 .apply { description = "A device started using the relay" }
@@ -390,8 +421,7 @@ class RelayService : Service() {
 
     private fun notification(): Notification {
         val network = networkLine()
-        val paused = if (discoveryPaused) "\nDiscovery paused: no clients for a while" else ""
-        val text = "$lastStatus\n$network$paused"
+        val text = "$lastStatus\n$network"
         val blocked = !phoneOnly && network.endsWith("blocked")
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
@@ -411,16 +441,6 @@ class RelayService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            .apply {
-                if (discoveryPaused) {
-                    val resume = PendingIntent.getService(
-                        this@RelayService, 2,
-                        Intent(this@RelayService, RelayService::class.java).setAction(ACTION_RESUME_DISCOVERY),
-                        PendingIntent.FLAG_IMMUTABLE,
-                    )
-                    addAction(Notification.Action.Builder(null, "Resume discovery", resume).build())
-                }
-            }
             .addAction(Notification.Action.Builder(null, "Exit", exit).build())
             .build()
     }
@@ -428,12 +448,13 @@ class RelayService : Service() {
     companion object {
         private const val ACTION_STOP = "com.dq.vpndlnarelay.STOP"
         private const val ACTION_EXIT = "com.dq.vpndlnarelay.EXIT"
-        private const val ACTION_RESUME_DISCOVERY = "com.dq.vpndlnarelay.RESUME_DISCOVERY"
         private const val ACTION_DISCONNECT_CLIENT = "com.dq.vpndlnarelay.DISCONNECT_CLIENT"
         private const val EXTRA_IP = "ip"
         private const val CLIENTS_CHANNEL_ID = "clients"
         private const val CLIENT_NOTIFICATION_BASE = 1000
         private const val CLIENT_COUNT_TICK_MS = 15_000L
+        private const val ALERTS_CHANNEL_ID = "alerts"
+        private const val IDLE_NOTIFICATION_ID = 2
         private const val CHANNEL_ID = "relay"
         private const val NOTIFICATION_ID = 1
         private const val RETRY_MS = 15_000L
@@ -442,12 +463,6 @@ class RelayService : Service() {
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, RelayService::class.java))
-        }
-
-        fun resumeDiscovery(context: Context) {
-            if (RelayState.running) {
-                context.startService(Intent(context, RelayService::class.java).setAction(ACTION_RESUME_DISCOVERY))
-            }
         }
 
         fun stop(context: Context) {
