@@ -32,8 +32,9 @@ names until their server list is refreshed).
 
 ## Usage
 
-The app has four tabs: **Main** (server, Wi-Fi trust, start/stop and the log), **Clients**,
-**Networks** (trusted Wi-Fi networks) and **Settings**.
+The app has five tabs: **Main** (Wi-Fi trust, server, the name shown to devices, start/stop and
+status), **Clients**, **Networks** (trusted Wi-Fi networks), **Settings** and **Logs** (what the
+relay has been doing, newest first, with **Clear**).
 
 1. Connect the phone's VPN so the media server's IP is reachable.
 2. On the Wi-Fi you want to share on, tap **Trust network** (see below).
@@ -63,7 +64,7 @@ on does not expose your library. The log says when sharing is blocked and why.
   access point), new requests are refused at once, and if it is still untrusted 15 seconds later
   every client is disconnected. The grace period rides out the moments when Android briefly hides
   the network's name or BSSID, which would otherwise look like an untrusted network. Changes of
-  network are written to the log.
+  network are written to the **Logs** tab.
 
 Android only tells apps which Wi-Fi network they are on when they have the location permission and
 Location is turned on, so the app asks for it. While the relay runs, it also runs as a location
