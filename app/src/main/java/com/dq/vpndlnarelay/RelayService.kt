@@ -235,6 +235,7 @@ class RelayService : Service() {
                     else "$sharing at ${addresses.joinToString { "${relay.scheme}://$it:${relay.port}" }}"
                 )
             }.also { it.start() }
+            RelayState.setServerConnected(true)
         } catch (e: IOException) {
             report("Could not start relay: ${e.message}")
             stopServers()
@@ -306,6 +307,7 @@ class RelayService : Service() {
     }
 
     private fun stopServers() {
+        RelayState.setServerConnected(false)
         ssdp?.stop()
         ssdp = null
         if (discoveryPaused) discoveryPaused(false)

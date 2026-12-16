@@ -20,7 +20,26 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Android only installs an update signed with the same key as the installed app. CI runners
+    // make a new debug key every run, so CI signs with a permanent key from its secrets instead.
+    // Without one (local builds, outside pull requests) the usual debug key is used.
+    val signingStore = providers.environmentVariable("SIGNING_KEYSTORE").orNull?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (signingStore != null) {
+            create("stable") {
+                storeFile = signingStore
+                storePassword = providers.environmentVariable("SIGNING_STORE_PASSWORD").get()
+                keyAlias = providers.environmentVariable("SIGNING_KEY_ALIAS").orNull ?: "relay"
+                keyPassword = providers.environmentVariable("SIGNING_KEY_PASSWORD").orNull
+                    ?: providers.environmentVariable("SIGNING_STORE_PASSWORD").get()
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (signingStore != null) signingConfig = signingConfigs.getByName("stable")
+        }
         release {
             optimization {
                 enable = true

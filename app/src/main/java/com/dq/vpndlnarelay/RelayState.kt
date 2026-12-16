@@ -20,6 +20,9 @@ object RelayState {
         private set
     var discoveredPort by mutableIntStateOf(0)
         private set
+    /** True while the relay is connected to the media server and serving it. */
+    var serverConnected by mutableStateOf(false)
+        private set
     /** True while discovery is paused because no device used the relay for a while. */
     var discoveryPaused by mutableStateOf(false)
         private set
@@ -31,6 +34,7 @@ object RelayState {
     fun setRunning(value: Boolean) = main.post { running = value }
     fun setStatus(value: String) = main.post { status = value }
     fun setDiscoveredPort(value: Int) = main.post { discoveredPort = value }
+    fun setServerConnected(value: Boolean) = main.post { serverConnected = value }
     fun setDiscoveryPaused(value: Boolean) = main.post { discoveryPaused = value }
 
     /** Called (on the main thread) when the Wi-Fi network or the trusted list changes. */

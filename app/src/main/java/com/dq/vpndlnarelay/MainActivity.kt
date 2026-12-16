@@ -16,7 +16,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.RadioButton
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +36,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +50,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,13 +87,31 @@ class MainActivity : ComponentActivity() {
                     requestedScreen = null
                 }
                 BackHandler(enabled = screen != SCREEN_MAIN) { screen = SCREEN_MAIN }
-                val back = { screen = SCREEN_MAIN }
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    topBar = {
+                        Column(Modifier.statusBarsPadding()) {
+                            Text(
+                                "VPN DLNA Relay",
+                                style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 4.dp),
+                            )
+                            val selected = TABS.indexOfFirst { it.first == screen }.coerceAtLeast(0)
+                            TabRow(selectedTabIndex = selected) {
+                                TABS.forEachIndexed { index, (id, label) ->
+                                    Tab(selected = index == selected, onClick = { screen = id }, text = { Text(label) })
+                                }
+                            }
+                        }
+                    },
+                    bottomBar = { ConnectionBar() },
+                ) { innerPadding ->
+                    val content = Modifier.padding(innerPadding)
                     when (screen) {
-                        SCREEN_TRUSTED -> TrustedNetworksScreen(onBack = back, Modifier.padding(innerPadding))
-                        SCREEN_CLIENTS -> ClientsScreen(onBack = back, Modifier.padding(innerPadding))
-                        SCREEN_SETTINGS -> SettingsScreen(onBack = back, Modifier.padding(innerPadding))
-                        else -> RelayScreen(onOpen = { screen = it }, Modifier.padding(innerPadding))
+                        SCREEN_TRUSTED -> TrustedNetworksScreen(content)
+                        SCREEN_CLIENTS -> ClientsScreen(content)
+                        SCREEN_SETTINGS -> SettingsScreen(content)
+                        else -> RelayScreen(content)
                     }
                 }
             }
@@ -99,11 +124,17 @@ class MainActivity : ComponentActivity() {
         const val SCREEN_TRUSTED = "trusted"
         const val SCREEN_CLIENTS = "clients"
         const val SCREEN_SETTINGS = "settings"
+        private val TABS = listOf(
+            SCREEN_MAIN to "Main",
+            SCREEN_CLIENTS to "Clients",
+            SCREEN_TRUSTED to "Networks",
+            SCREEN_SETTINGS to "Settings",
+        )
     }
 }
 
 @Composable
-fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+fun RelayScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var host by remember { mutableStateOf(RelayPrefs.host(context)) }
     var port by remember { mutableStateOf(RelayPrefs.port(context).takeIf { it > 0 }?.toString().orEmpty()) }
@@ -142,12 +173,6 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     }
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_CLIENTS) }) { Text("Clients") }
-            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_TRUSTED) }) { Text("Trusted networks") }
-            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_SETTINGS) }) { Text("Settings") }
-        }
         WifiTrustRow(phoneOnly)
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -242,20 +267,6 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
-        if (RelayState.running) {
-            // Devices age out of "connected" over time, so recount now and then.
-            var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(Unit) {
-                while (true) {
-                    delay(5_000)
-                    now = System.currentTimeMillis()
-                }
-            }
-            Text(
-                ClientNames.connectedLabel(ClientNames.connectedCount(ClientTracker.clients, now)),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
         if (RelayState.running && RelayState.discoveryPaused) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -345,15 +356,11 @@ private fun WifiTrustRow(phoneOnly: Boolean) {
 
 /** Lists the trusted networks, each removable. */
 @Composable
-fun TrustedNetworksScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun TrustedNetworksScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { TrustedNetworks.load(context) }
     val current = WifiWatcher.current?.bssid
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ Back") }
-            Text("Trusted networks", style = MaterialTheme.typography.headlineSmall)
-        }
         Text(
             "The relay is only shared with other devices while the phone is on one of these Wi-Fi access " +
                 "points. Everywhere else it refuses connections and does not answer discovery.",
@@ -384,9 +391,40 @@ fun TrustedNetworksScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Always at the bottom: green while the relay is running and connected to the media server, with
+ * how many clients are using it; red otherwise.
+ */
+@Composable
+private fun ConnectionBar() {
+    // Devices age out of "connected" over time, so recount now and then.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val connected = RelayState.running && RelayState.serverConnected
+    val count = ClientNames.connectedCount(ClientTracker.clients, now)
+    Box(
+        Modifier.fillMaxWidth()
+            .background(if (connected) Color(0xFF2E7D32) else Color(0xFFC62828))
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (connected) "Connected ($count client${if (count == 1) "" else "s"})" else "Not connected",
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
+        )
+    }
+}
+
 /** Devices using the relay since it started, each of which can be disconnected (and blocked). */
 @Composable
-fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun ClientsScreen(modifier: Modifier = Modifier) {
     // "Last seen" is relative, so recompose now and then.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -396,10 +434,6 @@ fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         }
     }
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ Back") }
-            Text("Clients", style = MaterialTheme.typography.headlineSmall)
-        }
         Text(
             "Devices that used the relay since it started. Disconnect cuts a device off and blocks its IP " +
                 "address until the relay restarts, as players otherwise reconnect within seconds. At most " +
@@ -447,7 +481,7 @@ fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
 /** App settings. Changes are saved and take effect at once. */
 @Composable
-fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun SettingsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var idleMinutes by remember { mutableStateOf(RelayPrefs.idleMinutes(context).toString()) }
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
@@ -461,10 +495,6 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         if (RelayState.running) RelayService.start(context)
     }
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("‹ Back") }
-            Text("Settings", style = MaterialTheme.typography.headlineSmall)
-        }
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
