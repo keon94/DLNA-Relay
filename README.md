@@ -96,7 +96,9 @@ your clients do.
 By default the relay is shared with devices on the trusted Wi-Fi: TVs and players find it and play
 through it. In **Settings → Share with**, choose **Apps on this phone only** to serve the library
 to media apps on the phone itself (VLC, Kodi, BubbleUPnP…) instead, for watching on the phone.
-Changing it while the relay runs restarts the relay.
+Changing it while the relay runs restarts the relay. In this mode the HTTPS, approval, client
+limit, idle timeout and automatic turn-off options are hidden and do not apply, since nothing
+outside the phone can reach the relay.
 
 - The relay listens on `127.0.0.1` only, so no other device can connect to it, whatever network
   the phone is on.
@@ -124,21 +126,31 @@ activity again. Players hold no connection open while you browse, so a device br
 timeout counts too. With the timeout set to 0 nobody is cut off, and a device counts while it has a
 connection open or for 2 minutes after a request.
 
+**Approval.** A device must be approved before it can use the relay. When a new one makes a
+request, you get a notification, "*device* wants to connect to the DLNA relay", with **Approve**,
+**Deny** and **Block**; the **Clients** tab shows the same buttons. Its request waits up to 30
+seconds for your answer and is refused otherwise. Approval lasts until the device is disconnected
+or the relay stops. A denied device is not asked about again for a minute. If every client place
+is taken, a new device is refused without asking. Apps on the phone itself need no approval.
+
 The **Clients** tab lists the devices that used the relay since it started: their name (from the
 player's User-Agent, or the network's hostname), IP address, whether they are streaming now or when
-they were last active, and how much they downloaded. **Disconnect** cuts a device off and
-blocks it (by IP address) until the relay restarts or you tap **Unblock**; players reconnect within
-seconds, so a plain disconnect would not last. Android does not give apps other devices' MAC
-addresses, so a device that changes its IP address gets past the block; to keep everyone out,
-untrust the network.
+they were last active, and how much they downloaded. **Disconnect** ends a device's connections and
+takes back its approval, so it must be approved again. **Block** refuses it outright: blocked
+devices move to the list below, most recently blocked first, and stay blocked, across restarts,
+until you tap **Unblock**. Android does not give apps other devices' MAC addresses, so blocks are by
+IP address and a device that changes its address gets past one; to keep everyone out, untrust the
+network.
 
 Only one device can use the relay at a time by default; raise it to up to 5 with **Max concurrent
 clients** in **Settings**. Every connected client (as defined above) takes a place; other devices
-are refused until one frees up, and blocked devices do not count.
+are refused until one frees up, and blocked devices do not count. Lowering the limit while the
+relay runs disconnects the most recently approved devices beyond it.
 
-You get a notification when a device connects for the first time since the relay started, or
-again after 10 minutes idle, with a **Disconnect** button of its own. At most 5 are shown a minute.
-Apps on the phone itself are listed but do not notify.
+**Settings apply at once.** A running relay reacts to changes straight away: a lower client limit
+or a shorter idle client timeout disconnects the clients now beyond it, and changing who the relay
+is shared with, HTTPS to clients or the server certificate option restarts the relay. Untrusting
+the current network disconnects every client.
 
 ### Automatic turn-off
 
@@ -220,7 +232,9 @@ CI signs every build with one permanent key, kept in the repository's Actions se
 (`SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`), so a new release installs
 as an update over the previous one. Keep a backup of that keystore: if it is lost, the next build
 cannot update installed copies and everyone has to uninstall and reinstall. Releases before v1.5.2
-were signed with throwaway keys, so moving from one of those needs one last reinstall.
+were signed with throwaway keys, so moving from one of those needs one last reinstall. CI refuses to publish a
+release that is not signed with the permanent key (SHA-256 `2A:07:81:E8:…:FC:BA:68:17`). The app
+shows its version, build number and signing key under **Settings → About**.
 
 To build locally:
 
