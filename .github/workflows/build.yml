@@ -100,8 +100,9 @@ jobs:
           EXPECTED: 2a0781e8118f94e66aecb045d34cabd20da415d91a2b133ea248d2c4fcba6817
         run: |
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
-          actual=$("$apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          # The signer line's wording varies between apksigner versions; match the digest itself.
+          actual=$("$apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>/dev/null \
+            | grep -m1 -oiE 'certificate SHA-256 digest: [0-9a-f]{64}' | awk '{print tolower($NF)}')
           echo "Signed with $actual"
           if [ "$actual" != "$EXPECTED" ]; then
             if [ "$GITHUB_REF" = refs/heads/main ]; then
