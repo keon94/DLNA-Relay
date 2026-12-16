@@ -46,12 +46,20 @@ object RelayPrefs {
     private const val KEY_HOST = "host"
     private const val KEY_PORT = "port"
     private const val KEY_PHONE_ONLY = "phone_only"
+    private const val KEY_USE_URL = "use_url"
+    private const val KEY_URL = "description_url"
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun host(context: Context): String = prefs(context).getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST
     fun port(context: Context): Int = prefs(context).getInt(KEY_PORT, 0)
     fun phoneOnly(context: Context): Boolean = prefs(context).getBoolean(KEY_PHONE_ONLY, false)
+    fun useUrl(context: Context): Boolean = prefs(context).getBoolean(KEY_USE_URL, false)
+    fun url(context: Context): String = prefs(context).getString(KEY_URL, "") ?: ""
+
+    fun saveUrl(context: Context, useUrl: Boolean, url: String) {
+        prefs(context).edit().putBoolean(KEY_USE_URL, useUrl).putString(KEY_URL, url).apply()
+    }
 
     fun save(context: Context, host: String, port: Int) {
         prefs(context).edit().putString(KEY_HOST, host).putInt(KEY_PORT, port).apply()
