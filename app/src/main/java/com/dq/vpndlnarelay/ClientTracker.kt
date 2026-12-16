@@ -122,6 +122,9 @@ object ClientTracker {
         // together, so eviction or disconnect() can never miss a socket or orphan a device.
         val device = synchronized(this) {
             val now = System.currentTimeMillis()
+            // Idle open connections are closed now, not just on the next tick: they no longer count
+            // toward the limit, so they must not linger and keep streaming in someone's place.
+            closeIdleLocked(now)
             val existing = devices[ip]
             if (existing?.blocked == true) return null
             // At most [maxDevices] in use at once (streaming, or active within the connected window).
@@ -244,6 +247,15 @@ object ClientTracker {
         }
     }
 
+    /** Closes open connections of devices that no longer count as connected. Call under the lock. */
+    private fun closeIdleLocked(now: Long) {
+        for (device in devices.values) {
+            if (device.sockets.isNotEmpty() && !inUse(device, now)) {
+                device.sockets.forEach { runCatching { it.close() } }
+            }
+        }
+    }
+
     private fun inUse(device: Device, now: Long) =
         ClientNames.isConnected(device.sockets.size, device.lastSeen, now, idleClientTimeoutMs)
 
@@ -252,7 +264,8 @@ object ClientTracker {
         val unblocked = devices.values.filter { !it.blocked }
         val excess = unblocked.size - (MAX_TRACKED - 1)
         if (excess <= 0) return
-        unblocked.filter { !inUse(it, now) }
+        // Never forget a device with a connection open: it would escape Disconnect and the limit.
+        unblocked.filter { it.sockets.isEmpty() && !inUse(it, now) }
             .sortedBy { it.lastSeen }
             .take(excess)
             .forEach { devices.remove(it.ip, it) }
