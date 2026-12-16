@@ -59,6 +59,9 @@ fun RelayScreen(modifier: Modifier = Modifier) {
     var port by remember { mutableStateOf(RelayPrefs.port(context).takeIf { it > 0 }?.toString().orEmpty()) }
     var scanning by remember { mutableStateOf(false) }
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
+    var useUrl by remember { mutableStateOf(RelayPrefs.useUrl(context)) }
+    var url by remember { mutableStateOf(RelayPrefs.url(context)) }
+    val urlValid = DescriptionUrl.parse(url) != null
 
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
     LaunchedEffect(Unit) {
@@ -69,50 +72,89 @@ fun RelayScreen(modifier: Modifier = Modifier) {
         if (RelayState.discoveredPort > 0) port = RelayState.discoveredPort.toString()
     }
 
-    fun save() = RelayPrefs.save(context, host.trim(), port.trim().toIntOrNull() ?: 0)
+    fun save() {
+        RelayPrefs.save(context, host.trim(), port.trim().toIntOrNull() ?: 0)
+        RelayPrefs.saveUrl(context, useUrl, url.trim())
+    }
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall)
-        OutlinedTextField(
-            value = host,
-            onValueChange = { host = it },
-            label = { Text("DLNA server IP") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(
-                value = port,
-                onValueChange = { value -> port = value.filter { it.isDigit() }.take(5) },
-                label = { Text("Port") },
-                placeholder = { Text("auto") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                enabled = !scanning && host.isNotBlank(),
-                onClick = {
-                    scanning = true
-                    val target = host.trim()
-                    RelayState.log("Scanning $target…")
-                    thread(name = "relay-scan") {
-                        val result = PortScanner.scan(target) { RelayState.log(it) }
-                        RelayState.log(
-                            when {
-                                result.server != null -> "Found “${result.server.name}” on port ${result.server.port}"
-                                result.hostResponded -> "No DLNA server found on $target"
-                                else -> "$target is unreachable. Is the VPN connected?"
-                            }
-                        )
-                        result.server?.let {
-                            RelayPrefs.save(context, target, it.port)
-                            RelayState.setDiscoveredPort(it.port)
-                        }
-                        scanning = false
-                    }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Use description URL", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (useUrl) "Connect to the server's description.xml URL directly"
+                    else "Enter the server's IP; the port is found automatically",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(
+                checked = useUrl,
+                onCheckedChange = {
+                    useUrl = it
+                    RelayPrefs.saveUrl(context, it, url.trim())
                 },
-            ) { Text(if (scanning) "Scanning…" else "Scan for port") }
+            )
+        }
+        if (useUrl) {
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("Description URL") },
+                placeholder = { Text("http://10.0.0.5:8200/rootDesc.xml") },
+                isError = url.isNotBlank() && !urlValid,
+                supportingText = if (url.isNotBlank() && !urlValid) {
+                    { Text("Enter an http:// URL") }
+                } else null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            OutlinedTextField(
+                value = host,
+                onValueChange = { host = it },
+                label = { Text("DLNA server IP") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { value -> port = value.filter { it.isDigit() }.take(5) },
+                    label = { Text("Port") },
+                    placeholder = { Text("auto") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    enabled = !scanning && host.isNotBlank(),
+                    onClick = {
+                        scanning = true
+                        val target = host.trim()
+                        RelayState.log("Scanning $target…")
+                        thread(name = "relay-scan") {
+                            val result = PortScanner.scan(target) { RelayState.log(it) }
+                            RelayState.log(
+                                when {
+                                    result.server != null -> "Found “${result.server.name}” on port ${result.server.port}"
+                                    result.hostResponded -> "No DLNA server found on $target"
+                                    else -> "$target is unreachable. Is the VPN connected?"
+                                }
+                            )
+                            result.server?.let {
+                                RelayPrefs.save(context, target, it.port)
+                                RelayState.setDiscoveredPort(it.port)
+                            }
+                            scanning = false
+                        }
+                    },
+                ) { Text(if (scanning) "Scanning…" else "Scan for port") }
+            }
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -138,7 +180,7 @@ fun RelayScreen(modifier: Modifier = Modifier) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
-                enabled = host.isNotBlank(),
+                enabled = if (useUrl) urlValid else host.isNotBlank(),
                 onClick = {
                     save()
                     RelayService.start(context)

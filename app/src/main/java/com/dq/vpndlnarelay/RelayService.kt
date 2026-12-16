@@ -36,12 +36,22 @@ class RelayService : Service() {
         startForeground(NOTIFICATION_ID, notification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         acquireLocks()
         stopWorker()
-        val host = RelayPrefs.host(this)
-        val port = RelayPrefs.port(this)
         val phoneOnly = RelayPrefs.phoneOnly(this)
+        val url = if (RelayPrefs.useUrl(this)) DescriptionUrl.parse(RelayPrefs.url(this)) else null
         RelayState.setRunning(true)
         RelayState.log("VPN DLNA Relay ${appVersion()} started" + if (phoneOnly) " (this phone only)" else "")
-        worker = thread(name = "relay-main") { relayLoop(host, port, phoneOnly) }
+        if (RelayPrefs.useUrl(this) && url == null) {
+            shutdown()
+            stopSelf()
+            val error = "Invalid description URL: enter an http:// URL"
+            RelayState.setStatus(error)
+            RelayState.log(error)
+            return START_NOT_STICKY
+        }
+        worker = thread(name = "relay-main") {
+            if (url != null) urlLoop(url, phoneOnly)
+            else relayLoop(RelayPrefs.host(this), RelayPrefs.port(this), phoneOnly)
+        }
         return START_STICKY
     }
 
@@ -82,6 +92,27 @@ class RelayService : Service() {
         }
     }
 
+    /** Relays the server at a fixed description URL; there is nothing to scan for. */
+    private fun urlLoop(url: DescriptionUrl, phoneOnly: Boolean) {
+        val target = "http://${url.host}:${url.port}${url.path}"
+        try {
+            while (true) {
+                report("Connecting to $target…")
+                val server = Upstream.probe(url.host, url.port, url.path)
+                if (server == null) {
+                    report("No DLNA MediaServer description at $target. Is the VPN connected? Retrying…")
+                    Thread.sleep(RETRY_MS)
+                    continue
+                }
+                serve(url.host, server, phoneOnly)
+            }
+        } catch (e: InterruptedException) {
+            // Stopped.
+        } finally {
+            stopServers()
+        }
+    }
+
     /** Runs the relay until the upstream server stops answering. */
     private fun serve(host: String, server: ServerInfo, phoneOnly: Boolean) {
         val relayUuid = UUID.nameUUIDFromBytes("vpn-dlna-relay:${server.uuid}".toByteArray()).toString()
@@ -92,10 +123,10 @@ class RelayService : Service() {
             if (phoneOnly) {
                 report(
                     "$sharing on this phone only at " +
-                        "http://${LanInterfaces.LOOPBACK}:${relay.port}${Upstream.DESCRIPTION_PATH}"
+                        "http://${LanInterfaces.LOOPBACK}:${relay.port}${server.descriptionPath}"
                 )
             }
-            ssdp = SsdpResponder(relayUuid, relay.port, phoneOnly, RelayState::log) { addresses ->
+            ssdp = SsdpResponder(relayUuid, relay.port, server.descriptionPath, phoneOnly, RelayState::log) { addresses ->
                 // Phone-only mode serves on loopback, so its address does not follow the Wi-Fi.
                 if (!phoneOnly) report(
                     if (addresses.isEmpty()) "$sharing — waiting for Wi-Fi"
@@ -111,7 +142,7 @@ class RelayService : Service() {
         var misses = 0
         while (misses < MAX_MISSES) {
             Thread.sleep(HEALTH_CHECK_MS)
-            if (Upstream.probe(host, server.port) == null) misses++ else misses = 0
+            if (Upstream.probe(host, server.port, server.descriptionPath) == null) misses++ else misses = 0
         }
         RelayState.log("Lost the DLNA server at $host:${server.port}")
         stopServers()

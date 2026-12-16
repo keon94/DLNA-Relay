@@ -36,6 +36,14 @@ clash with the real server when both are visible.
 3. Tap **Start**. The status line shows the address the relay is shared at.
 4. Tap **Stop** in the app or in the notification to turn it off.
 
+### Description URL
+
+If you already know the server's device description URL (the `LOCATION` it advertises over SSDP,
+e.g. `http://10.0.0.5:8200/rootDesc.xml`), turn on **Use description URL** and paste it instead of
+an IP and port. The relay connects to exactly that host, port and path, so no port scan is needed
+and servers that don't use Kodi's `/DeviceDescription.xml` path work too. Only plain `http://` URLs
+are supported.
+
 ### Only this phone
 
 Turn on **Only this phone** to serve the library to media apps on the phone itself (VLC, Kodi,
@@ -96,15 +104,16 @@ adds no wakeups. A Wi-Fi drop on the phone shows up as "No Wi-Fi network to shar
   into the tunnel instead of to the Wi-Fi client. Split-tunnel VPNs work.
 - If the Wi-Fi network uses the same subnet as the remote server's network, routing is ambiguous.
 - Port detection expects the device description at `/DeviceDescription.xml` (Kodi / Platinum
-  UPnP). For other servers the proxy may work, but the port scan will not find them.
+  UPnP). For other servers, use **Use description URL** instead.
 - No server-side change-event notifications; clients see new content when they browse again.
 
 ## Building
 
 GitHub Actions builds a debug APK and runs the unit tests on every push to `main` and on pull
 requests. Each successful build of `main` is published as a release on the **Releases** page, with
-the version bumped automatically from the newest `vX.Y` tag (v1.1, v1.2, …). To start a new major
-version, tag the commit `v2.0` by hand; later builds continue from v2.1.
+the version bumped automatically from the newest `vX.Y` or `vX.Y.Z` tag (v1.1, v1.2, …). To pick
+the version yourself, run the **Build APK** workflow by hand on `main` and enter it (e.g. `1.4.1`).
+To start a new major version, tag the commit `v2.0` by hand; later builds continue from v2.1.
 
 Builds are signed with a throwaway debug key that differs per run, so uninstall the previous build
 before installing a new one.
