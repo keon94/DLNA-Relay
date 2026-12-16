@@ -144,10 +144,7 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val active = ClientTracker.clients.count { it.connections > 0 }
-            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_CLIENTS) }) {
-                Text(if (active > 0) "Clients ($active active)" else "Clients")
-            }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_CLIENTS) }) { Text("Clients") }
             OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_TRUSTED) }) { Text("Trusted networks") }
             OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_SETTINGS) }) { Text("Settings") }
         }
@@ -245,6 +242,20 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
+        if (RelayState.running) {
+            // Devices age out of "connected" over time, so recount now and then.
+            var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(5_000)
+                    now = System.currentTimeMillis()
+                }
+            }
+            Text(
+                ClientNames.connectedLabel(ClientNames.connectedCount(ClientTracker.clients, now)),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         if (RelayState.running && RelayState.discoveryPaused) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
