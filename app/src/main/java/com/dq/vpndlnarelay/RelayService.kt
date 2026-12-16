@@ -277,7 +277,8 @@ class RelayService : Service() {
      */
     private fun stopIfIdle(): Boolean {
         val minutes = RelayPrefs.idleMinutes(this)
-        val idleSince = maxOf(startedAt, ClientTracker.lastActivity())
+        // Never idle while a client is connected; the countdown starts once none is.
+        val idleSince = maxOf(startedAt, ClientTracker.lastConnected())
         if (System.currentTimeMillis() - idleSince < minutes * 60_000L) return false
         val message = "Stopped after $minutes min without clients"
         RelayState.log("$message. Open the app and tap Start to turn it back on")

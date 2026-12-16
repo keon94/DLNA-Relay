@@ -139,8 +139,11 @@ completely: it stops serving, refuses every connection and stops all discovery. 
 notification saying so. It stays off until you open the app and tap **Start**; nothing turns it
 back on by itself, not even a device trying to connect.
 
-The countdown starts when the relay starts, so it also turns off if nobody connects at all. A
-device counts as using the relay while it streams, and the countdown restarts after each request.
+The relay is never idle while at least one client is connected; the countdown only starts once
+none is. A client counts as connected while it streams, or for 2 minutes after its last request
+(players open a short connection per request while you browse), so in practice the relay turns off
+about 2 + N minutes after the last request. The countdown also starts when the relay starts, so it
+turns off if nobody connects at all. Blocked devices never count.
 
 ### Notification
 

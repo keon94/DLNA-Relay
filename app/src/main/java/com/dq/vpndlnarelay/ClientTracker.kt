@@ -69,11 +69,15 @@ object ClientTracker {
 
     fun isBlocked(ip: String) = devices[ip]?.blocked == true
 
-    /** When a device last used the relay: now while one has a connection open, 0 if none ever has. */
-    fun lastActivity(): Long {
-        val all = devices.values
-        if (all.any { it.sockets.isNotEmpty() }) return System.currentTimeMillis()
-        return all.maxOfOrNull { it.lastSeen } ?: 0L
+    /**
+     * When the relay last had a connected client, i.e. when the idle countdown may start: now while
+     * any (unblocked) device is connected, else when the last one stopped counting as connected
+     * (its last request plus the connected window). 0 if no device ever used the relay.
+     */
+    fun lastConnected(now: Long = System.currentTimeMillis()): Long = synchronized(this) {
+        val active = devices.values.filter { !it.blocked }
+        if (active.any { inUse(it, now) }) return now
+        active.maxOfOrNull { it.lastSeen + ClientNames.CONNECTED_WINDOW_MS } ?: 0L
     }
 
     /**
