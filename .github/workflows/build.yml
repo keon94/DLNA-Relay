@@ -77,6 +77,9 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "::error::No SIGNING_KEYSTORE_BASE64 secret: a release signed with a throwaway key could not update installed copies"
+            exit 1
           else
             echo "::warning::No SIGNING_KEYSTORE_BASE64 secret: the APK is signed with a throwaway key and will not update an installed app"
           fi
@@ -89,6 +92,25 @@ jobs:
           ./gradlew --no-daemon testDebugUnitTest assembleDebug
           -PversionName=${{ steps.version.outputs.version }}
           -PversionCode=${{ steps.version.outputs.versionCode }}
+
+      # Android only installs an update signed with the same key, so a release must carry the
+      # permanent key. The expected certificate fingerprint is public; the key stays in secrets.
+      - name: Check signing key
+        env:
+          EXPECTED: 2a0781e8118f94e66aecb045d34cabd20da415d91a2b133ea248d2c4fcba6817
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          # The signer line's wording varies between apksigner versions; match the digest itself.
+          actual=$("$apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>/dev/null \
+            | grep -m1 -oiE 'certificate SHA-256 digest: [0-9a-f]{64}' | awk '{print tolower($NF)}')
+          echo "Signed with $actual"
+          if [ "$actual" != "$EXPECTED" ]; then
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              echo "::error::The APK is not signed with the permanent key, so it would not install as an update"
+              exit 1
+            fi
+            echo "::warning::The APK is not signed with the permanent key"
+          fi
 
       - name: Name APK
         run: mv app/build/outputs/apk/debug/app-debug.apk "VPNDLNARelay-${{ steps.version.outputs.version }}-debug.apk"

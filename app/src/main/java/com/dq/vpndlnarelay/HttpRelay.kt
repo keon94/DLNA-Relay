@@ -30,6 +30,8 @@ class HttpRelay(
     private val phoneOnly: Boolean,
     /** When set, clients are served HTTPS with this context; otherwise plain HTTP. */
     private val tls: SSLContext?,
+    /** The name shown to clients, given the server's own; read on every rewrite so changes apply at once. */
+    private val shownName: (String) -> String,
     private val log: (String) -> Unit,
 ) {
     private val upstreamAuthority = upstream.authority
@@ -89,8 +91,9 @@ class HttpRelay(
                 client.soTimeout = 0
                 val requestLine = head.first().split(" ", limit = 3)
                 if (requestLine.size < 3) return
-                // Tracked from here on, so the device can be listed and disconnected; null if blocked.
-                val output = ClientTracker.connected(client, header(head.drop(1), "User-Agent")) ?: return
+                // Tracked from here on, so the device can be listed and disconnected. A new device waits
+                // here for the user's approval; null if it is refused.
+                val output = ClientTracker.admit(client, header(head.drop(1), "User-Agent")) ?: return
                 try {
                     val relayAuthority = "${client.localAddress.hostAddress}:${client.localPort}"
                     handle(requestLine, head.drop(1), input, output, relayAuthority)
@@ -200,7 +203,7 @@ class HttpRelay(
     private fun rewrite(body: ByteArray, relayAuthority: String): ByteArray =
         rewriteUrls(String(body, Charsets.ISO_8859_1), relayAuthority)
             .replace(upstreamUuid, relayUuid)
-            .replace(FRIENDLY_NAME) { "<friendlyName>${it.groupValues[1]}$NAME_SUFFIX</friendlyName>" }
+            .replace(FRIENDLY_NAME) { "<friendlyName>${xmlEscape(shownName(xmlUnescape(it.groupValues[1])))}</friendlyName>" }
             .toLatin1()
 
     /**
@@ -280,6 +283,16 @@ class HttpRelay(
         headers.firstOrNull { it.startsWith("$name:", ignoreCase = true) }?.substringAfter(':')?.trim()
 
     private fun String.toLatin1() = toByteArray(Charsets.ISO_8859_1)
+
+    // The body is handled as Latin-1 text, so the name is converted to match its UTF-8 bytes.
+    private fun xmlEscape(text: String) = String(
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").toByteArray(Charsets.UTF_8),
+        Charsets.ISO_8859_1,
+    )
+
+    private fun xmlUnescape(latin1: String) =
+        String(latin1.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
     companion object {
         const val PREFERRED_PORT = 49200
