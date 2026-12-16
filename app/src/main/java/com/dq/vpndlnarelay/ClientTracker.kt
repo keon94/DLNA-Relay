@@ -56,8 +56,10 @@ object ClientTracker {
     private val devices = ConcurrentHashMap<String, Device>()
     private val main = Handler(Looper.getMainLooper())
     private const val IDLE_BEFORE_RENOTIFY_MS = 10 * 60_000L
-    /** Devices that may use the relay at once (blocked ones aside). */
-    const val MAX_DEVICES = 5
+    /** Devices that may use the relay at the same time; set from Settings. */
+    @Volatile var maxDevices = RelayPrefs.DEFAULT_MAX_CLIENTS
+    /** Devices remembered for the Clients list, blocked ones aside. */
+    private const val MAX_TRACKED = 5
     private const val MAX_NOTIFICATIONS_PER_MINUTE = 5
     private val recentNotifications = ArrayDeque<Long>()
     private val lookups = ThreadPoolExecutor(
@@ -86,17 +88,23 @@ object ClientTracker {
         // One lock for all bookkeeping: lookup, cap, block check and socket registration happen
         // together, so eviction or disconnect() can never miss a socket or orphan a device.
         val device = synchronized(this) {
-            val device = devices[ip] ?: run {
-                // At most MAX_DEVICES at once: make room by forgetting idle ones, else refuse.
-                evictIdle()
-                if (devices.values.count { !it.blocked } >= MAX_DEVICES) {
+            val now = System.currentTimeMillis()
+            val existing = devices[ip]
+            if (existing?.blocked == true) return null
+            // At most [maxDevices] in use at once (streaming, or active within the connected window).
+            // A device already in use keeps its place; anyone else waits for a free one.
+            if (existing == null || !inUse(existing, now)) {
+                val busy = devices.values.count { it !== existing && !it.blocked && inUse(it, now) }
+                if (busy >= maxDevices) {
                     logRefusal(ip)
                     return null
                 }
+            }
+            val device = existing ?: run {
+                evictStale(now)
                 isNew = true
                 Device(ip, LanInterfaces.isOwnAddress(address)).also { devices[ip] = it }
             }
-            if (device.blocked) return null
             val idleFor = System.currentTimeMillis() - device.lastSeen
             returning = !isNew && device.sockets.isEmpty() && idleFor >= IDLE_BEFORE_RENOTIFY_MS
             device.lastSeen = System.currentTimeMillis()
@@ -200,12 +208,15 @@ object ClientTracker {
         }
     }
 
-    /** Forgets the longest-idle devices (not connected, not blocked) until a new one fits. Call under the lock. */
-    private fun evictIdle() {
+    private fun inUse(device: Device, now: Long) =
+        device.sockets.isNotEmpty() || now - device.lastSeen < ClientNames.CONNECTED_WINDOW_MS
+
+    /** Keeps the list short: forgets the longest-idle devices not in use (and not blocked). Call under the lock. */
+    private fun evictStale(now: Long) {
         val unblocked = devices.values.filter { !it.blocked }
-        val excess = unblocked.size - (MAX_DEVICES - 1)
+        val excess = unblocked.size - (MAX_TRACKED - 1)
         if (excess <= 0) return
-        unblocked.filter { it.sockets.isEmpty() }
+        unblocked.filter { !inUse(it, now) }
             .sortedBy { it.lastSeen }
             .take(excess)
             .forEach { devices.remove(it.ip, it) }
@@ -217,7 +228,11 @@ object ClientTracker {
         val now = System.currentTimeMillis()
         if (now - lastRefusalLog < 30_000) return
         lastRefusalLog = now
-        RelayState.log("Refused $ip: already serving $MAX_DEVICES devices. Disconnect one to make room")
+        val limit = maxDevices
+        RelayState.log(
+            "Refused $ip: already serving $limit device${if (limit == 1) "" else "s"} " +
+                "(Max concurrent clients in Settings). Disconnect one to make room"
+        )
     }
 
     /** At most [MAX_NOTIFICATIONS_PER_MINUTE] connect notifications a minute; the rest are only listed. */

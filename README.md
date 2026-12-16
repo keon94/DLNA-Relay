@@ -122,21 +122,25 @@ seconds, so a plain disconnect would not last. Android does not give apps other 
 addresses, so a device that changes its IP address gets past the block; to keep everyone out,
 untrust the network.
 
-At most 5 devices can use the relay at once. A new device takes the place of the longest-idle one;
-when all 5 are streaming, it is refused until you disconnect one. Blocked devices do not count. At
-most 5 connect notifications are shown a minute.
-
-### Idle discovery pause
-
-If no device has had a connection open for 5 minutes (change it in **Settings**; 0 = never), the
-relay stops multicasting: no announcements, no answers to discovery, and it drops the Wi-Fi
-multicast lock to save battery. It does not announce that it is leaving, so devices that already
-know the relay can still connect, and any connection turns discovery back on. So does **Resume
-discovery** in the app or the notification, or restarting the relay.
+Only one device can use the relay at a time by default; raise it to up to 5 with **Max concurrent
+clients** in **Settings**. A device counts while it streams or for 2 minutes after its last request,
+the same rule as the connected count. Other devices are refused until one frees up, and blocked
+devices do not count.
 
 You get a notification when a device connects for the first time since the relay started, or
-again after 10 minutes idle, with a **Disconnect** button of its own. Apps on the phone itself are
-listed but do not notify.
+again after 10 minutes idle, with a **Disconnect** button of its own. At most 5 are shown a minute.
+Apps on the phone itself are listed but do not notify.
+
+### Automatic turn-off
+
+This is a safety feature, so the relay is never left on by accident. If no client uses it for 5
+minutes (1 to 1440 in **Settings → Turn off after**; there is no "never"), the relay shuts down
+completely: it stops serving, refuses every connection and stops all discovery. You get a
+notification saying so. It stays off until you open the app and tap **Start**; nothing turns it
+back on by itself, not even a device trying to connect.
+
+The countdown starts when the relay starts, so it also turns off if nobody connects at all. A
+device counts as using the relay while it streams, and the countdown restarts after each request.
 
 ### Notification
 
@@ -171,6 +175,8 @@ adds no wakeups. A Wi-Fi drop on the phone shows up as "No Wi-Fi network to shar
 
 ## Security
 
+- The relay turns itself off after a few minutes without clients (see **Automatic turn-off**), and
+  only one device can use it at a time unless you allow more.
 - **There is no authentication.** DLNA has none, so anyone on the same Wi-Fi can browse and play
   the library while the relay is on. That is why it is only shared on trusted networks; on any
   other network, share with **Apps on this phone only**.
