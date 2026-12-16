@@ -87,6 +87,7 @@ object ClientTracker {
     private const val MAX_WAITING_PER_DEVICE = 2
     private const val APPROVAL_WAIT_MS = 30_000L
     private const val DENIED_FOR_MS = 60_000L
+    private const val PENDING_LIFETIME_MS = 2 * 60_000L
     private const val MAX_PROMPTS_PER_MINUTE = 5
     private val recentPrompts = ArrayDeque<Long>()
     private val lookups = ThreadPoolExecutor(
@@ -117,25 +118,33 @@ object ClientTracker {
         val address = socket.inetAddress
         val ip = address.hostAddress ?: return null
         if (isBlocked(ip)) return null
+        // Approval and limits are skipped only for apps on the phone itself in phone-only mode:
+        // the connection must really come from the phone, whatever the mode flag says.
+        val exempt = !restricted && address.isLoopbackAddress
         var isNew = false
         var prompt = false
+        // Whether the device already held a place before this request; if not, it needs a free one.
+        var hadPlace = false
+        val expired = mutableListOf<String>()
         val device = synchronized(this) {
             val now = System.currentTimeMillis()
             closeIdleLocked(now)
+            expired += expirePendingLocked(now)
             val existing = devices[ip]
+            hadPlace = existing != null && inUse(existing, now)
             if (existing != null && existing.status == Status.DENIED && now < existing.deniedUntil) return null
-            if (restricted && (existing == null || !inUse(existing, now)) && busyLocked(existing, now) >= maxDevices) {
+            if (!exempt && (existing == null || !inUse(existing, now)) && busyLocked(existing, now) >= maxDevices) {
                 logRefusal(ip)
                 return null
             }
             val device = existing ?: run {
-                if (restricted && devices.values.count { it.status == Status.PENDING } >= MAX_PENDING) return null
+                if (!exempt && devices.values.count { it.status == Status.PENDING } >= MAX_PENDING) return null
                 evictStale(now)
                 isNew = true
                 Device(ip, LanInterfaces.isOwnAddress(address)).also { devices[ip] = it }
             }
             if (!userAgent.isNullOrBlank()) device.userAgent = userAgent.take(200)
-            if (!restricted && device.status != Status.APPROVED) approveLocked(device, now)
+            if (exempt && device.status != Status.APPROVED) approveLocked(device, now)
             if (device.status == Status.DENIED) {
                 // The denial ran out: ask again.
                 device.status = Status.PENDING
@@ -148,6 +157,7 @@ object ClientTracker {
             }
             device
         }
+        expired.forEach(::decided)
         if (isNew) lookUpHostname(device, address)
         if (device.status == Status.PENDING) {
             if (prompt) {
@@ -172,7 +182,13 @@ object ClientTracker {
         synchronized(this) {
             // Decided (or still undecided) while waiting; only an approved device gets through.
             if (devices[ip] !== device || device.status != Status.APPROVED || isBlocked(ip)) return null
-            device.lastSeen = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            // Places may have filled while it waited for approval: check the limit again.
+            if (!exempt && !hadPlace && busyLocked(device, now) >= maxDevices) {
+                logRefusal(ip)
+                return null
+            }
+            device.lastSeen = now
             device.sockets += socket
         }
         publish()
@@ -309,6 +325,18 @@ object ClientTracker {
     private fun decided(ip: String) {
         main.post { onApprovalDone?.invoke(ip) }
         publish()
+    }
+
+    /**
+     * Forgets devices left pending with no request waiting for [PENDING_LIFETIME_MS], so unanswered
+     * requests cannot fill the pending slots for good. Returns their IPs. Call under the lock.
+     */
+    private fun expirePendingLocked(now: Long): List<String> {
+        val stale = devices.values.filter {
+            it.status == Status.PENDING && it.waiting.get() == 0 && now - it.lastPrompt >= PENDING_LIFETIME_MS
+        }
+        stale.forEach { devices.remove(it.ip, it) }
+        return stale.map { it.ip }
     }
 
     private fun busyLocked(except: Device?, now: Long) = devices.values.count { it !== except && inUse(it, now) }

@@ -55,6 +55,9 @@ class RelayService : Service() {
         this.phoneOnly = phoneOnly
         lastStatus = "Starting…"
         startedAt = System.currentTimeMillis()
+        // Stop the old relay (and its listening sockets) before the rules change, so no connection
+        // accepted under the old mode is judged by the new one.
+        stopWorker()
         ClientTracker.reset()
         // Sharing with apps on this phone only: nothing outside can reach it, so no approval,
         // limits, idle timeouts or automatic turn-off.
@@ -79,7 +82,6 @@ class RelayService : Service() {
         main.postDelayed(clientCountTick, CLIENT_COUNT_TICK_MS)
         WifiWatcher.start(this)
         acquireLocks()
-        stopWorker()
         val serveTls = RelayPrefs.serveTls(this)
         val url = if (RelayPrefs.useUrl(this)) DescriptionUrl.parse(RelayPrefs.url(this)) else null
         val selfSigned = RelayPrefs.allowSelfSigned(this)
