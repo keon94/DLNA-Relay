@@ -82,8 +82,11 @@ object ClientTracker {
         val address = socket.inetAddress
         val ip = address.hostAddress ?: return null
         var isNew = false
-        val device = devices[ip] ?: synchronized(this) {
-            devices[ip] ?: run {
+        var returning = false
+        // One lock for all bookkeeping: lookup, cap, block check and socket registration happen
+        // together, so eviction or disconnect() can never miss a socket or orphan a device.
+        val device = synchronized(this) {
+            val device = devices[ip] ?: run {
                 // At most MAX_DEVICES at once: make room by forgetting idle ones, else refuse.
                 evictIdle()
                 if (devices.values.count { !it.blocked } >= MAX_DEVICES) {
@@ -93,15 +96,12 @@ object ClientTracker {
                 isNew = true
                 Device(ip, LanInterfaces.isOwnAddress(address)).also { devices[ip] = it }
             }
-        }
-        // Checked and added under the device's lock, so a concurrent disconnect() cannot miss this socket.
-        val returning = synchronized(device) {
             if (device.blocked) return null
             val idleFor = System.currentTimeMillis() - device.lastSeen
-            val returning = !isNew && device.sockets.isEmpty() && idleFor >= IDLE_BEFORE_RENOTIFY_MS
+            returning = !isNew && device.sockets.isEmpty() && idleFor >= IDLE_BEFORE_RENOTIFY_MS
             device.lastSeen = System.currentTimeMillis()
             device.sockets += socket
-            returning
+            device
         }
         if (!userAgent.isNullOrBlank()) device.userAgent = userAgent.take(200)
         if (isNew) lookUpHostname(device, address)
@@ -127,18 +127,20 @@ object ClientTracker {
     }
 
     fun disconnected(socket: Socket) {
-        val device = devices[socket.inetAddress.hostAddress ?: return] ?: return
-        device.sockets -= socket
-        device.lastSeen = System.currentTimeMillis()
+        synchronized(this) {
+            val device = devices[socket.inetAddress.hostAddress ?: return] ?: return
+            device.sockets -= socket
+            device.lastSeen = System.currentTimeMillis()
+        }
         publish()
     }
 
     /** Closes the device's connections and refuses new ones until [unblock] or the relay restarts. */
     fun disconnect(ip: String) {
-        val device = devices[ip] ?: return
-        val sockets = synchronized(device) {
+        val (device, sockets) = synchronized(this) {
+            val device = devices[ip] ?: return
             device.blocked = true
-            device.sockets.toList()
+            device to device.sockets.toList()
         }
         for (socket in sockets) {
             try {
@@ -151,16 +153,21 @@ object ClientTracker {
     }
 
     fun unblock(ip: String) {
-        val device = devices[ip] ?: return
-        device.blocked = false
+        val device = synchronized(this) {
+            val device = devices[ip] ?: return
+            device.blocked = false
+            device
+        }
         RelayState.log("Unblocked ${device.name()} ($ip)")
         publish()
     }
 
     /** Forgets every device and block; called when the relay stops. */
     fun reset() {
-        devices.values.forEach { device -> device.sockets.forEach { runCatching { it.close() } } }
-        devices.clear()
+        val sockets = synchronized(this) {
+            devices.values.flatMap { it.sockets }.also { devices.clear() }
+        }
+        sockets.forEach { runCatching { it.close() } }
         publish()
     }
 
@@ -189,7 +196,7 @@ object ClientTracker {
         }
     }
 
-    /** Forgets the longest-idle devices (not connected, not blocked) until a new one fits. */
+    /** Forgets the longest-idle devices (not connected, not blocked) until a new one fits. Call under the lock. */
     private fun evictIdle() {
         val unblocked = devices.values.filter { !it.blocked }
         val excess = unblocked.size - (MAX_DEVICES - 1)
