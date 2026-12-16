@@ -51,8 +51,13 @@ object WifiWatcher {
     @Synchronized
     fun start(context: Context, reread: Boolean = false) {
         if (callback != null && !reread) return
+        appContext = context.applicationContext
         val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
         callback?.let { runCatching { manager.unregisterNetworkCallback(it) } }
+        // A new registration reports every current network again, so start from nothing.
+        networks.clear()
+        links.clear()
+        known.clear()
         val cb = object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 networks[network] = caps
@@ -78,12 +83,13 @@ object WifiWatcher {
         callback = cb
     }
 
-    /** The last fully identified details of each connected Wi-Fi network, by Android network. */
-    private val known = HashMap<Network, WifiNetwork>()
+    /** The last fully identified details of each connected Wi-Fi network, and when they were seen. */
+    private val known = HashMap<Network, Pair<WifiNetwork, Long>>()
+    private var appContext: Context? = null
 
     private fun update() {
-        // Prefer a network Android identified; otherwise the most recent one.
-        val network = networks.keys.lastOrNull { identify(it) != null } ?: networks.keys.lastOrNull()
+        // The network Android reported last.
+        val network = networks.keys.lastOrNull()
         val identified = network?.let { identify(it) }
         val before = current
         current = identified
@@ -95,21 +101,48 @@ object WifiWatcher {
     }
 
     /**
-     * Reads a network's identity. Android often re-sends a network's details with the SSID, BSSID or
-     * security type briefly hidden or unknown (on signal changes, or while the app is in the
-     * background); for the same network those blanks keep its last known value, so a blip never
-     * looks like a different, untrusted network. A real change (roaming to another access point,
-     * a new connection) still shows.
+     * Reads a network's identity. Android sometimes re-sends a network's details with the SSID, BSSID
+     * or security type briefly hidden (on signal changes, or with the app in the background), which
+     * would look like an unknown, untrusted network. For the same Android network, a hidden reading
+     * keeps the last full identity for up to [HIDDEN_GRACE_MS], and only when every field it does
+     * show matches that identity; fields are never mixed. Without location access, or past that
+     * window, the network is unknown.
      */
     private fun identify(network: Network): WifiNetwork? {
         val info = networks[network]?.transportInfo as? WifiInfo
-        val last = known[network]
-        val ssid = info?.ssid?.removeSurrounding("\"")?.takeIf { it != UNKNOWN_SSID && it.isNotEmpty() } ?: last?.ssid
-        val bssid = info?.bssid?.lowercase()?.takeIf { it != REDACTED_BSSID } ?: last?.bssid
-        val security = info?.currentSecurityType?.takeIf { it != WifiInfo.SECURITY_TYPE_UNKNOWN } ?: last?.securityType
-        val iface = links[network]?.interfaceName ?: last?.interfaceName
-        if (ssid == null || bssid == null || security == null) return null
-        return WifiNetwork(ssid, bssid, security, iface).also { known[network] = it }
+        val ssid = info?.ssid?.removeSurrounding("\"")?.takeIf { it != UNKNOWN_SSID && it.isNotEmpty() }
+        val bssid = info?.bssid?.lowercase()?.takeIf { it != REDACTED_BSSID }
+        val security = info?.currentSecurityType?.takeIf { it != WifiInfo.SECURITY_TYPE_UNKNOWN }
+        val iface = links[network]?.interfaceName
+        val now = System.currentTimeMillis()
+        if (ssid != null && bssid != null && security != null) {
+            return WifiNetwork(ssid, bssid, security, iface).also { known[network] = it to now }
+        }
+        if (!locationAllowed()) {
+            known.clear()
+            return null
+        }
+        val (last, seen) = known[network] ?: return null
+        val consistent = (ssid == null || ssid == last.ssid) && (bssid == null || bssid == last.bssid) &&
+            (security == null || security == last.securityType)
+        if (!consistent || now - seen > HIDDEN_GRACE_MS) {
+            known.remove(network)
+            return null
+        }
+        // Re-check once the window ends, in case Android sends nothing more meanwhile.
+        main.removeCallbacks(recheck)
+        main.postDelayed(recheck, HIDDEN_GRACE_MS - (now - seen) + 100)
+        return last.copy(interfaceName = iface ?: last.interfaceName)
+    }
+
+    private val recheck = Runnable { update() }
+
+    private fun locationAllowed(): Boolean {
+        val context = appContext ?: return false
+        val granted = context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val on = context.getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled == true
+        return granted && on
     }
 
     private fun describeChange(before: WifiNetwork?, after: WifiNetwork?): String = when {
@@ -123,6 +156,7 @@ object WifiWatcher {
         else -> "Wi-Fi: “${after.ssid}” interface ${before.interfaceName} → ${after.interfaceName}"
     }
 
+    private const val HIDDEN_GRACE_MS = 30_000L
     private const val UNKNOWN_SSID = "<unknown ssid>"
     private const val REDACTED_BSSID = "02:00:00:00:00:00"
 }

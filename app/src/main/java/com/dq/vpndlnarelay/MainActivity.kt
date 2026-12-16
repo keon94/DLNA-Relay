@@ -59,6 +59,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dq.vpndlnarelay.ui.theme.VPNDLNARelayTheme
@@ -299,6 +304,19 @@ fun RelayScreen(modifier: Modifier = Modifier) {
 }
 
 /** The current Wi-Fi network, whether the relay may be shared on it, and a Trust / Untrust button. */
+/** A yellow "!" beside a trusted network that is open: anyone nearby can join it. */
+@Composable
+private fun OpenNetworkMark() {
+    Box(
+        Modifier.size(24.dp).background(Color(0xFFFFC107), CircleShape).semantics {
+            contentDescription = "Open network: anyone nearby can join it"
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("!", color = Color.Black, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
 @Composable
 private fun WifiTrustRow(phoneOnly: Boolean) {
     val context = LocalContext.current.applicationContext
@@ -310,6 +328,7 @@ private fun WifiTrustRow(phoneOnly: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (trusted && network!!.open) OpenNetworkMark()
         Column(Modifier.weight(1f)) {
             Text(
                 when {
@@ -386,10 +405,11 @@ fun TrustedNetworksScreen(modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (entry.open) OpenNetworkMark()
                     Column(Modifier.weight(1f)) {
                         Text(entry.ssid, style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            bssid + if (bssid == current) " · connected" else "",
+                            bssid + (if (entry.open) " · open network" else "") + if (bssid == current) " · connected" else "",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )
