@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
+import javax.net.ssl.SSLContext
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -22,15 +23,18 @@ import kotlin.concurrent.thread
  * every URL points back at this relay; everything else (media, artwork) is streamed through.
  */
 class HttpRelay(
-    private val upstreamHost: String,
-    private val upstreamPort: Int,
+    private val upstream: Endpoint,
     private val upstreamUuid: String,
     private val relayUuid: String,
     private val phoneOnly: Boolean,
+    /** When set, clients are served HTTPS with this context; otherwise plain HTTP. */
+    private val tls: SSLContext?,
     private val log: (String) -> Unit,
 ) {
-    private val upstreamAuthority = "$upstreamHost:$upstreamPort"
-    private val server = ServerSocket()
+    private val upstreamAuthority = upstream.authority
+    private val server: ServerSocket = tls?.serverSocketFactory?.createServerSocket() ?: ServerSocket()
+
+    val scheme: String get() = if (tls != null) "https" else "http"
     private val pool: ExecutorService =
         ThreadPoolExecutor(0, MAX_CLIENTS, 60, TimeUnit.SECONDS, SynchronousQueue())
 
@@ -116,17 +120,17 @@ class HttpRelay(
 
         val path = requestLine[1].replace(relayUuid, upstreamUuid)
         val requestStarted = System.nanoTime()
-        Socket().use { upstream ->
-            try {
-                upstream.connect(InetSocketAddress(upstreamHost, upstreamPort), UPSTREAM_CONNECT_TIMEOUT_MS)
-            } catch (e: IOException) {
-                log("Upstream connect failed: ${e.message}")
-                clientOut.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toLatin1())
-                return
-            }
-            upstream.soTimeout = UPSTREAM_READ_TIMEOUT_MS
-            upstream.tcpNoDelay = true
-            val upstreamOut = upstream.getOutputStream()
+        val connection = try {
+            upstream.connect(UPSTREAM_CONNECT_TIMEOUT_MS)
+        } catch (e: IOException) {
+            log("Upstream connect failed: ${e.message}")
+            clientOut.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toLatin1())
+            return
+        }
+        connection.use {
+            connection.soTimeout = UPSTREAM_READ_TIMEOUT_MS
+            connection.tcpNoDelay = true
+            val upstreamOut = connection.getOutputStream()
             val request = StringBuilder("${requestLine[0]} $path ${requestLine[2]}\r\n")
             for (line in headers) {
                 if (!isHeader(line, "Host", "Connection", "Proxy-Connection", "Keep-Alive", "Expect")) {
@@ -138,10 +142,10 @@ class HttpRelay(
             header(headers, "Content-Length")?.trim()?.toLongOrNull()?.let { copy(clientIn, upstreamOut, it) }
             upstreamOut.flush()
 
-            val upstreamIn = BufferedInputStream(upstream.getInputStream(), BUFFER)
+            val upstreamIn = BufferedInputStream(connection.getInputStream(), BUFFER)
             val responseHead = readHead(upstreamIn) ?: return
             val statusLine = responseHead.first()
-            val responseHeaders = responseHead.drop(1).map { it.replace(upstreamAuthority, relayAuthority) }
+            val responseHeaders = responseHead.drop(1).map { rewriteUrls(it, relayAuthority) }
             val status = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 0
             val hasBody = method != "HEAD" && status >= 200 && status != 204 && status != 304
             val length = header(responseHeaders, "Content-Length")?.trim()?.toLongOrNull()
@@ -187,12 +191,25 @@ class HttpRelay(
 
     // Latin-1 round-trips every byte, so non-ASCII text in the XML survives the string replace.
     private fun rewrite(body: ByteArray, relayAuthority: String): ByteArray =
-        String(body, Charsets.ISO_8859_1)
-            .replace(upstreamAuthority, relayAuthority)
-            .let { if (upstreamPort == 80) it.replace("//$upstreamHost/", "//$relayAuthority/") else it }
+        rewriteUrls(String(body, Charsets.ISO_8859_1), relayAuthority)
             .replace(upstreamUuid, relayUuid)
             .replace(FRIENDLY_NAME) { "<friendlyName>${it.groupValues[1]}$NAME_SUFFIX</friendlyName>" }
             .toLatin1()
+
+    /**
+     * Points the upstream server's URLs at the relay, switching the scheme where the two differ
+     * (e.g. an HTTPS server relayed as plain HTTP to the Wi-Fi, or the other way round).
+     */
+    private fun rewriteUrls(text: String, relayAuthority: String): String {
+        var out = text.replace("${upstream.scheme}://$upstreamAuthority", "$scheme://$relayAuthority")
+        if (upstream.port == upstream.defaultPort) {
+            out = out.replace("${upstream.scheme}://${upstream.host}/", "$scheme://$relayAuthority/")
+        }
+        out = out.replace(upstreamAuthority, relayAuthority)
+        // Servers on the scheme's default port often leave the port out of their URLs.
+        if (upstream.port == upstream.defaultPort) out = out.replace("//${upstream.host}/", "//$relayAuthority/")
+        return out
+    }
 
     private fun readHead(input: InputStream): List<String>? {
         val out = ByteArrayOutputStream()
