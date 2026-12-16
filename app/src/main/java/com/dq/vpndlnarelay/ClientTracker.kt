@@ -16,7 +16,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The devices using the relay. DLNA clients open a new connection per request, so a client is a
- * device (an IP address) rather than one connection: it is streaming while it has a connection open.
+ * device (an IP address) rather than one connection. Whether it counts as connected depends on its
+ * activity; see [ClientNames.isConnected]. A device whose connection sits idle past the idle client
+ * timeout has it closed by [disconnectIdle].
  *
  * Disconnecting a device closes its connections and blocks it until the relay restarts or it is
  * unblocked, since players otherwise reconnect within seconds.
@@ -38,6 +40,7 @@ object ClientTracker {
         @Volatile var userAgent: String? = null
         @Volatile var hostname: String? = null
         val firstSeen = System.currentTimeMillis()
+        /** Last activity: a request, or data sent to the device. */
         @Volatile var lastSeen = firstSeen
         val bytes = AtomicLong()
         val sockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
@@ -56,6 +59,8 @@ object ClientTracker {
     private val devices = ConcurrentHashMap<String, Device>()
     private val main = Handler(Looper.getMainLooper())
     private const val IDLE_BEFORE_RENOTIFY_MS = 10 * 60_000L
+    /** Idle client timeout from Settings, in ms; 0 = none. */
+    @Volatile var idleClientTimeoutMs = RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES * 60_000L
     /** Devices that may use the relay at the same time; set from Settings. */
     @Volatile var maxDevices = RelayPrefs.DEFAULT_MAX_CLIENTS
     /** Devices remembered for the Clients list, blocked ones aside. */
@@ -77,8 +82,32 @@ object ClientTracker {
     fun lastConnected(now: Long = System.currentTimeMillis()): Long = synchronized(this) {
         val active = devices.values.filter { !it.blocked }
         if (active.any { inUse(it, now) }) return now
-        active.maxOfOrNull { it.lastSeen + ClientNames.CONNECTED_WINDOW_MS } ?: 0L
+        active.maxOfOrNull { ClientNames.connectedUntil(it.lastSeen, idleClientTimeoutMs) } ?: 0L
     }
+
+    /** How many (unblocked) devices count as connected clients right now. */
+    fun connectedCount(now: Long = System.currentTimeMillis()): Int =
+        devices.values.count { !it.blocked && inUse(it, now) }
+
+    /**
+     * Closes the connections of devices with no activity for the idle client timeout, e.g. a player
+     * paused mid-video. They are not blocked: a new request is activity again.
+     */
+    fun disconnectIdle(now: Long = System.currentTimeMillis()) {
+        val timeout = idleClientTimeoutMs
+        if (timeout <= 0) return
+        val idle = synchronized(this) {
+            devices.values.filter { it.sockets.isNotEmpty() && now - it.lastSeen >= timeout }
+                .map { it to it.sockets.toList() }
+        }
+        for ((device, sockets) in idle) {
+            sockets.forEach { runCatching { it.close() } }
+            RelayState.log("Closed the idle connection of ${device.name()} (${device.ip}): no activity for ${timeout / 60_000} min")
+        }
+    }
+
+    /** Republishes the device list, so "last active" times stay current during long streams. */
+    fun refresh() = publish()
 
     /**
      * Records a connection from [socket]; returns the stream to answer it on (which counts the bytes
@@ -124,14 +153,17 @@ object ClientTracker {
         publish()
         val out = socket.getOutputStream()
         return object : OutputStream() {
+            // Data sent is activity: a streaming device stays connected, a paused one goes idle.
             override fun write(b: Int) {
                 out.write(b)
                 device.bytes.incrementAndGet()
+                device.lastSeen = System.currentTimeMillis()
             }
 
             override fun write(b: ByteArray, off: Int, len: Int) {
                 out.write(b, off, len)
                 device.bytes.addAndGet(len.toLong())
+                device.lastSeen = System.currentTimeMillis()
             }
 
             override fun flush() = out.flush()
@@ -141,8 +173,8 @@ object ClientTracker {
     fun disconnected(socket: Socket) {
         synchronized(this) {
             val device = devices[socket.inetAddress.hostAddress ?: return] ?: return
+            // Closing is not activity, or a connection closed for idling would count as active again.
             device.sockets -= socket
-            device.lastSeen = System.currentTimeMillis()
         }
         publish()
     }
@@ -213,7 +245,7 @@ object ClientTracker {
     }
 
     private fun inUse(device: Device, now: Long) =
-        device.sockets.isNotEmpty() || now - device.lastSeen < ClientNames.CONNECTED_WINDOW_MS
+        ClientNames.isConnected(device.sockets.size, device.lastSeen, now, idleClientTimeoutMs)
 
     /** Keeps the list short: forgets the longest-idle devices not in use (and not blocked). Call under the lock. */
     private fun evictStale(now: Long) {

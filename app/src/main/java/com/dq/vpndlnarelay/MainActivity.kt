@@ -396,7 +396,9 @@ private fun ConnectionBar() {
         }
     }
     val connected = RelayState.running && RelayState.serverConnected
-    val count = ClientNames.connectedCount(ClientTracker.clients, now)
+    // Read for recomposition: the list changes on every connection and every few seconds.
+    ClientTracker.clients.size
+    val count = ClientTracker.connectedCount(now)
     Box(
         Modifier.fillMaxWidth()
             .background(if (connected) Color(0xFF2E7D32) else Color(0xFFC62828))
@@ -452,7 +454,7 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
                                     client.blocked -> "blocked"
                                     client.connections > 0 ->
                                         "active · ${client.connections} connection" + if (client.connections > 1) "s" else ""
-                                    else -> "last seen ${ago(now - client.lastSeen)}"
+                                    else -> "last active ${ago(now - client.lastSeen)}"
                                 },
                                 formatBytes(client.bytes),
                             ).joinToString(" · "),
@@ -476,6 +478,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var idleMinutes by remember { mutableStateOf(RelayPrefs.idleMinutes(context).toString()) }
     var maxClients by remember { mutableIntStateOf(RelayPrefs.maxClients(context)) }
+    var idleClientMinutes by remember { mutableStateOf(RelayPrefs.idleClientMinutes(context).toString()) }
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
     var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
     var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
@@ -555,9 +558,35 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 supportingText = {
                     Text(
                         if (!idleValid) "Enter ${RelayPrefs.IDLE_MINUTES_RANGE.first} to ${RelayPrefs.IDLE_MINUTES_RANGE.last} minutes"
-                        else "So the relay is never left on by accident: with no client for this long it stops " +
+                        else "So the relay is never left on by accident: once no client is connected, after this " +
+                            "long it stops " +
                             "completely, and you get a notification. It stays off until you tap Start. " +
                             "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
+                    )
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val clientIdleValid = idleClientMinutes.toIntOrNull()?.let { it in RelayPrefs.IDLE_CLIENT_MINUTES_RANGE } == true
+            OutlinedTextField(
+                value = idleClientMinutes,
+                onValueChange = { value ->
+                    idleClientMinutes = value.filter { it.isDigit() }.take(4)
+                    idleClientMinutes.toIntOrNull()?.takeIf { it in RelayPrefs.IDLE_CLIENT_MINUTES_RANGE }?.let {
+                        RelayPrefs.saveIdleClientMinutes(context, it)
+                        ClientTracker.idleClientTimeoutMs = it * 60_000L
+                    }
+                },
+                label = { Text("Idle client timeout (minutes)") },
+                placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES}") },
+                isError = !clientIdleValid,
+                supportingText = {
+                    Text(
+                        if (!clientIdleValid) "Enter 0 to ${RelayPrefs.IDLE_CLIENT_MINUTES_RANGE.last} minutes"
+                        else "A client with no activity (requests or data) for this long stops counting as " +
+                            "connected, and an open connection it holds is closed. 0 = no timeout. " +
+                            "Default ${RelayPrefs.DEFAULT_IDLE_CLIENT_MINUTES}. Applies at once."
                     )
                 },
                 singleLine = true,
@@ -576,8 +605,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 steps = RelayPrefs.MAX_CLIENTS_RANGE.last - RelayPrefs.MAX_CLIENTS_RANGE.first - 1,
             )
             Text(
-                "How many devices may use the relay at the same time. A device counts while it streams or for " +
-                    "2 minutes after its last request; others are refused until one frees up. Default " +
+                "How many devices may use the relay at the same time. A device counts while it is a connected " +
+                    "client (see Idle client timeout); others are refused until one frees up. Default " +
                     "${RelayPrefs.DEFAULT_MAX_CLIENTS}. Applies at once.",
                 style = MaterialTheme.typography.bodySmall,
             )
