@@ -31,6 +31,9 @@ clash with the real server when both are visible.
 
 ## Usage
 
+The app has four tabs: **Main** (server, Wi-Fi trust, start/stop and the log), **Clients**,
+**Networks** (trusted Wi-Fi networks) and **Settings**.
+
 1. Connect the phone's VPN so the media server's IP is reachable.
 2. On the Wi-Fi you want to share on, tap **Trust network** (see below).
 3. Enter the server's IP. Leave the port blank to auto-detect, or tap **Scan for port**.
@@ -46,7 +49,7 @@ on does not expose your library. The log says when sharing is blocked and why.
 - **Trust network** on the main screen trusts the Wi-Fi the phone is on. For an open network (no
   password, including "Enhanced Open"), it first warns that anyone nearby could use the relay.
 - Once trusted, the button becomes **Untrust network**, which removes it again.
-- **Trusted networks** on the main screen lists every trusted network, each with a **Remove** button.
+- The **Networks** tab lists every trusted network, each with a **Remove** button.
 - Networks are trusted per access point (BSSID), so a network with several access points, or a
   mesh, needs each one trusted while connected to it. The network's name and security type are
   saved with it and must match too, so a rogue access point copying a trusted BSSID is refused.
@@ -108,9 +111,10 @@ never leaves it and nothing discovers the relay on its own.
 
 ### Clients
 
-The main screen and the notification show how many clients are connected: devices streaming now
-or that made a request in the last 2 minutes (players hold no connection open while you only
-browse). **Clients** on the main screen lists the devices that used the relay since it started: their name
+The bar at the bottom of the app is green, **Connected (N clients)**, while the relay is running
+and connected to the media server, and red, **Not connected**, otherwise. The notification shows
+the same count. A client counts as connected while it streams or for 2 minutes after its last
+request (players hold no connection open while you only browse). The **Clients** tab lists the devices that used the relay since it started: their name
 (from the player's User-Agent, or the network's hostname), IP address, whether they are streaming
 now or when they were last seen, and how much they downloaded. **Disconnect** cuts a device off and
 blocks it (by IP address) until the relay restarts or you tap **Unblock**; players reconnect within
@@ -195,8 +199,11 @@ the version bumped automatically from the newest `vX.Y` or `vX.Y.Z` tag (v1.1, v
 the version yourself, run the **Build APK** workflow by hand on `main` and enter it (e.g. `1.4.1`).
 To start a new major version, tag the commit `v2.0` by hand; later builds continue from v2.1.
 
-Builds are signed with a throwaway debug key that differs per run, so uninstall the previous build
-before installing a new one.
+CI signs every build with one permanent key, kept in the repository's Actions secrets
+(`SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`), so a new release installs
+as an update over the previous one. Keep a backup of that keystore: if it is lost, the next build
+cannot update installed copies and everyone has to uninstall and reinstall. Releases before v1.5.2
+were signed with throwaway keys, so moving from one of those needs one last reinstall.
 
 To build locally:
 
