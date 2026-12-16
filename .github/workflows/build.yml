@@ -68,7 +68,23 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
+      # One permanent signing key, so each release installs as an update over the last one.
+      # Pull requests from other forks get no secrets and fall back to a throwaway debug key.
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No SIGNING_KEYSTORE_BASE64 secret: the APK is signed with a throwaway key and will not update an installed app"
+          fi
+
       - name: Unit tests and debug APK
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
         run: >
           ./gradlew --no-daemon testDebugUnitTest assembleDebug
           -PversionName=${{ steps.version.outputs.version }}
