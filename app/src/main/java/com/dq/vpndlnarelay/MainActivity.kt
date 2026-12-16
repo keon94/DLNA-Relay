@@ -48,6 +48,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val exit = { finishAndRemoveTask() }
+        RelayState.exitListener = exit
+        lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
+                if (RelayState.exitListener === exit) RelayState.exitListener = null
+            }
+        })
         setContent {
             VPNDLNARelayTheme {
                 var showTrusted by rememberSaveable { mutableStateOf(false) }
@@ -292,7 +299,7 @@ fun RelayScreen(onOpenTrusted: () -> Unit, modifier: Modifier = Modifier) {
 private fun WifiTrustRow(phoneOnly: Boolean) {
     val context = LocalContext.current.applicationContext
     val network = WifiWatcher.current
-    val trusted = network != null && TrustedNetworks.entries.containsKey(network.bssid)
+    val trusted = network != null && TrustedNetworks.isTrusted(network)
     var confirmOpen by remember { mutableStateOf<WifiNetwork?>(null) }
 
     Row(
@@ -369,18 +376,18 @@ fun TrustedNetworksScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                 "points. Everywhere else it refuses connections and does not answer discovery.",
             style = MaterialTheme.typography.bodySmall,
         )
-        val entries = TrustedNetworks.entries.toList().sortedBy { it.second.lowercase() }
+        val entries = TrustedNetworks.entries.toList().sortedBy { it.second.ssid.lowercase() }
         if (entries.isEmpty()) {
             Text("No trusted networks yet. Use “Trust network” on the main screen while connected to one.")
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(entries, key = { it.first }) { (bssid, ssid) ->
+            items(entries, key = { it.first }) { (bssid, entry) ->
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(ssid, style = MaterialTheme.typography.bodyLarge)
+                        Text(entry.ssid, style = MaterialTheme.typography.bodyLarge)
                         Text(
                             bssid + if (bssid == current) " · connected" else "",
                             style = MaterialTheme.typography.bodySmall,

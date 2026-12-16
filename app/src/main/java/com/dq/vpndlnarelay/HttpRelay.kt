@@ -7,6 +7,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
@@ -78,7 +79,8 @@ class HttpRelay(
             client.use {
                 // The LAN listener is on every interface; only serve peers on a local network.
                 val allowed = if (phoneOnly) client.inetAddress.isLoopbackAddress
-                else LanInterfaces.sameLan(client.localAddress, client.inetAddress) && TrustedNetworks.allowsLan()
+                else LanInterfaces.sameLan(client.localAddress, client.inetAddress) &&
+                    TrustedNetworks.allowsLan(NetworkInterface.getByInetAddress(client.localAddress)?.name)
                 if (!allowed) return
                 client.soTimeout = CLIENT_HEAD_TIMEOUT_MS
                 client.tcpNoDelay = true

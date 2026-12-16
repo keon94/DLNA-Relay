@@ -48,7 +48,10 @@ on does not expose your library. The log says when sharing is blocked and why.
 - Once trusted, the button becomes **Untrust network**, which removes it again.
 - **Trusted networks** (top right) lists every trusted network, each with a **Remove** button.
 - Networks are trusted per access point (BSSID), so a network with several access points, or a
-  mesh, needs each one trusted while connected to it.
+  mesh, needs each one trusted while connected to it. The network's name and security type are
+  saved with it and must match too, so a rogue access point copying a trusted BSSID is refused.
+- Trust covers the Wi-Fi only: devices on the phone's hotspot, USB tethering or Ethernet are never
+  served on the strength of the Wi-Fi being trusted.
 - **Only this phone** never leaves the phone, so it works on any network.
 - Connections already streaming when a network is untrusted finish; new ones are refused.
 
@@ -99,6 +102,9 @@ line, `http://127.0.0.1:49200/DeviceDescription.xml`, which any app that can add
 can use. Being *found* automatically does need the phone to be on a Wi-Fi network: Android only
 lets an app send the SSDP probe over a real network interface, so with no Wi-Fi the app's probe
 never leaves it and nothing discovers the relay on its own.
+
+While the relay runs it stays in the notification area. The notification shows the relay's status
+and whether the current Wi-Fi is trusted, and its **Exit** button stops the relay and closes the app.
 
 If the system stops the app in the background, set its battery usage to "Unrestricted".
 
