@@ -46,7 +46,7 @@ on does not expose your library. The log says when sharing is blocked and why.
 - **Trust network** on the main screen trusts the Wi-Fi the phone is on. For an open network (no
   password, including "Enhanced Open"), it first warns that anyone nearby could use the relay.
 - Once trusted, the button becomes **Untrust network**, which removes it again.
-- **Trusted networks** (top right) lists every trusted network, each with a **Remove** button.
+- **Trusted networks** on the main screen lists every trusted network, each with a **Remove** button.
 - Networks are trusted per access point (BSSID), so a network with several access points, or a
   mesh, needs each one trusted while connected to it. The network's name and security type are
   saved with it and must match too, so a rogue access point copying a trusted BSSID is refused.
@@ -109,7 +109,21 @@ never leaves it and nothing discovers the relay on its own.
 (from the player's User-Agent, or the network's hostname), IP address, whether they are streaming
 now or when they were last seen, and how much they downloaded. **Disconnect** cuts a device off and
 blocks it (by IP address) until the relay restarts or you tap **Unblock**; players reconnect within
-seconds, so a plain disconnect would not last.
+seconds, so a plain disconnect would not last. Android does not give apps other devices' MAC
+addresses, so a device that changes its IP address gets past the block; to keep everyone out,
+untrust the network.
+
+At most 5 devices can use the relay at once. A new device takes the place of the longest-idle one;
+when all 5 are streaming, it is refused until you disconnect one. Blocked devices do not count. At
+most 5 connect notifications are shown a minute.
+
+### Idle discovery pause
+
+If no device has had a connection open for 5 minutes (change it in **Settings**; 0 = never), the
+relay stops multicasting: no announcements, no answers to discovery, and it drops the Wi-Fi
+multicast lock to save battery. It does not announce that it is leaving, so devices that already
+know the relay can still connect, and any connection turns discovery back on. So does **Resume
+discovery** in the app or the notification, or restarting the relay.
 
 You get a notification when a device connects for the first time since the relay started, or
 again after 10 minutes idle, with a **Disconnect** button of its own. Apps on the phone itself are

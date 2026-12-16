@@ -8,8 +8,11 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.thread
 
 /**
  * The devices using the relay. DLNA clients open a new connection per request, so a client is a
@@ -40,7 +43,7 @@ object ClientTracker {
         val sockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
         @Volatile var blocked = false
 
-        fun name() = userAgent?.let(::friendlyName) ?: hostname ?: ip
+        fun name() = userAgent?.let(ClientNames::fromUserAgent) ?: hostname ?: ip
         fun snapshot() = Client(ip, name(), firstSeen, lastSeen, sockets.size, bytes.get(), blocked, thisPhone)
     }
 
@@ -53,8 +56,23 @@ object ClientTracker {
     private val devices = ConcurrentHashMap<String, Device>()
     private val main = Handler(Looper.getMainLooper())
     private const val IDLE_BEFORE_RENOTIFY_MS = 10 * 60_000L
+    /** Devices that may use the relay at once (blocked ones aside). */
+    const val MAX_DEVICES = 5
+    private const val MAX_NOTIFICATIONS_PER_MINUTE = 5
+    private val recentNotifications = ArrayDeque<Long>()
+    private val lookups = ThreadPoolExecutor(
+        1, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue(64),
+        { runnable -> Thread(runnable, "relay-client-name").apply { isDaemon = true } },
+    ).apply { allowCoreThreadTimeOut(true) }
 
     fun isBlocked(ip: String) = devices[ip]?.blocked == true
+
+    /** When a device last used the relay: now while one has a connection open, 0 if none ever has. */
+    fun lastActivity(): Long {
+        val all = devices.values
+        if (all.any { it.sockets.isNotEmpty() }) return System.currentTimeMillis()
+        return all.maxOfOrNull { it.lastSeen } ?: 0L
+    }
 
     /**
      * Records a connection from [socket]; returns the stream to answer it on (which counts the bytes
@@ -64,18 +82,30 @@ object ClientTracker {
         val address = socket.inetAddress
         val ip = address.hostAddress ?: return null
         var isNew = false
-        val device = devices.computeIfAbsent(ip) {
-            isNew = true
-            Device(ip, LanInterfaces.isOwnAddress(address))
+        val device = devices[ip] ?: synchronized(this) {
+            devices[ip] ?: run {
+                // At most MAX_DEVICES at once: make room by forgetting idle ones, else refuse.
+                evictIdle()
+                if (devices.values.count { !it.blocked } >= MAX_DEVICES) {
+                    logRefusal(ip)
+                    return null
+                }
+                isNew = true
+                Device(ip, LanInterfaces.isOwnAddress(address)).also { devices[ip] = it }
+            }
         }
-        if (device.blocked) return null
-        val idleFor = System.currentTimeMillis() - device.lastSeen
-        val returning = !isNew && device.sockets.isEmpty() && idleFor >= IDLE_BEFORE_RENOTIFY_MS
-        device.lastSeen = System.currentTimeMillis()
-        if (!userAgent.isNullOrBlank()) device.userAgent = userAgent
-        device.sockets += socket
+        // Checked and added under the device's lock, so a concurrent disconnect() cannot miss this socket.
+        val returning = synchronized(device) {
+            if (device.blocked) return null
+            val idleFor = System.currentTimeMillis() - device.lastSeen
+            val returning = !isNew && device.sockets.isEmpty() && idleFor >= IDLE_BEFORE_RENOTIFY_MS
+            device.lastSeen = System.currentTimeMillis()
+            device.sockets += socket
+            returning
+        }
+        if (!userAgent.isNullOrBlank()) device.userAgent = userAgent.take(200)
         if (isNew) lookUpHostname(device, address)
-        if ((isNew || returning) && !device.thisPhone) {
+        if ((isNew || returning) && !device.thisPhone && notificationAllowed()) {
             val snapshot = device.snapshot()
             main.post { onNewClient?.invoke(snapshot) }
         }
@@ -106,8 +136,11 @@ object ClientTracker {
     /** Closes the device's connections and refuses new ones until [unblock] or the relay restarts. */
     fun disconnect(ip: String) {
         val device = devices[ip] ?: return
-        device.blocked = true
-        for (socket in device.sockets) {
+        val sockets = synchronized(device) {
+            device.blocked = true
+            device.sockets.toList()
+        }
+        for (socket in sockets) {
             try {
                 socket.close()
             } catch (_: IOException) {
@@ -140,24 +173,49 @@ object ClientTracker {
         }
     }
 
-    // Reverse DNS can take seconds, so it runs once per device off the connection's thread.
+    // Reverse DNS can take seconds, so it runs once per device, one lookup at a time, off the
+    // connection's thread.
     private fun lookUpHostname(device: Device, address: InetAddress) {
-        thread(name = "relay-client-name", isDaemon = true) {
-            val host = runCatching { address.canonicalHostName }.getOrNull()
-            if (host != null && host != device.ip) {
-                device.hostname = host
-                publish()
+        try {
+            lookups.execute {
+                val host = runCatching { address.canonicalHostName }.getOrNull()
+                if (host != null && host != device.ip) {
+                    device.hostname = host
+                    publish()
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            // Too many pending lookups; the device is shown by IP.
         }
     }
 
-    /** Shortens a User-Agent to its leading product, e.g. "Kodi/21.0 (Linux…)" → "Kodi/21.0". */
-    internal fun friendlyName(userAgent: String): String {
-        val trimmed = userAgent.trim()
-        val first = trimmed.substringBefore(' ').ifEmpty { trimmed }
-        // Generic UPnP stacks put the OS first ("Linux/3.10 UPnP/1.0 Product/1.2"): skip those.
-        val generic = listOf("linux", "android", "upnp", "dlnadoc", "windows", "mozilla")
-        val products = trimmed.split(' ').filter { '/' in it && generic.none { g -> it.lowercase().startsWith(g) } }
-        return (products.firstOrNull() ?: first).take(60)
+    /** Forgets the longest-idle devices (not connected, not blocked) until a new one fits. */
+    private fun evictIdle() {
+        val unblocked = devices.values.filter { !it.blocked }
+        val excess = unblocked.size - (MAX_DEVICES - 1)
+        if (excess <= 0) return
+        unblocked.filter { it.sockets.isEmpty() }
+            .sortedBy { it.lastSeen }
+            .take(excess)
+            .forEach { devices.remove(it.ip, it) }
+    }
+
+    @Volatile private var lastRefusalLog = 0L
+
+    private fun logRefusal(ip: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastRefusalLog < 30_000) return
+        lastRefusalLog = now
+        RelayState.log("Refused $ip: already serving $MAX_DEVICES devices. Disconnect one to make room")
+    }
+
+    /** At most [MAX_NOTIFICATIONS_PER_MINUTE] connect notifications a minute; the rest are only listed. */
+    @Synchronized
+    private fun notificationAllowed(): Boolean {
+        val now = System.currentTimeMillis()
+        while (recentNotifications.isNotEmpty() && now - recentNotifications.first() > 60_000) recentNotifications.removeFirst()
+        if (recentNotifications.size >= MAX_NOTIFICATIONS_PER_MINUTE) return false
+        recentNotifications.addLast(now)
+        return true
     }
 }
