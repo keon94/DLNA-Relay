@@ -189,6 +189,7 @@ class HttpRelay(
     private fun rewrite(body: ByteArray, relayAuthority: String): ByteArray =
         String(body, Charsets.ISO_8859_1)
             .replace(upstreamAuthority, relayAuthority)
+            .let { if (upstreamPort == 80) it.replace("//$upstreamHost/", "//$relayAuthority/") else it }
             .replace(upstreamUuid, relayUuid)
             .replace(FRIENDLY_NAME) { "<friendlyName>${it.groupValues[1]}$NAME_SUFFIX</friendlyName>" }
             .toLatin1()

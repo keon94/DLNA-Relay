@@ -23,6 +23,7 @@ import kotlin.concurrent.thread
 class SsdpResponder(
     private val uuid: String,
     private val httpPort: Int,
+    private val descriptionPath: String,
     private val phoneOnly: Boolean,
     private val log: (String) -> Unit,
     private val onAddressesChanged: (List<String>) -> Unit,
@@ -169,7 +170,7 @@ class SsdpResponder(
     private fun advertisedHost(lan: LanInterfaces.Lan) =
         if (phoneOnly) LanInterfaces.LOOPBACK else "${lan.address.hostAddress}"
 
-    private fun location(host: String) = "http://$host:$httpPort${Upstream.DESCRIPTION_PATH}"
+    private fun location(host: String) = "http://$host:$httpPort$descriptionPath"
 
     private fun usn(target: String) = if (target.startsWith("uuid:")) target else "uuid:$uuid::$target"
 

@@ -9,7 +9,35 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-data class ServerInfo(val port: Int, val uuid: String, val name: String)
+data class ServerInfo(
+    val port: Int,
+    val uuid: String,
+    val name: String,
+    val descriptionPath: String = Upstream.DESCRIPTION_PATH,
+)
+
+/** A device description URL entered by hand, e.g. `http://10.0.0.5:8200/rootDesc.xml`. */
+data class DescriptionUrl(val host: String, val port: Int, val path: String) {
+    companion object {
+        /** Parses a plain-HTTP description URL; returns null if it is not one. A missing scheme means http. */
+        fun parse(text: String): DescriptionUrl? {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return null
+            val withScheme = if ("://" in trimmed) trimmed else "http://$trimmed"
+            val uri = try {
+                java.net.URI(withScheme)
+            } catch (e: java.net.URISyntaxException) {
+                return null
+            }
+            if (!uri.scheme.equals("http", ignoreCase = true)) return null
+            val host = uri.host?.removeSurrounding("[", "]") ?: return null
+            val port = if (uri.port == -1) 80 else uri.port
+            if (port !in 1..65535) return null
+            val path = uri.rawPath.orEmpty().ifEmpty { "/" } + (uri.rawQuery?.let { "?$it" } ?: "")
+            return DescriptionUrl(host, port, path)
+        }
+    }
+}
 
 object Upstream {
     const val DESCRIPTION_PATH = "/DeviceDescription.xml"
@@ -17,19 +45,19 @@ object Upstream {
     private val UDN = Regex("<UDN>\\s*uuid:([^<\\s]+)\\s*</UDN>")
     private val NAME = Regex("<friendlyName>([^<]*)</friendlyName>")
 
-    /** Returns the media server's details if [port] on [host] serves a DLNA MediaServer description. */
-    fun probe(host: String, port: Int, timeoutMs: Int = 4000): ServerInfo? = try {
+    /** Returns the media server's details if [path] on [host]:[port] is a DLNA MediaServer description. */
+    fun probe(host: String, port: Int, path: String = DESCRIPTION_PATH, timeoutMs: Int = 4000): ServerInfo? = try {
         Socket().use { socket ->
             socket.connect(InetSocketAddress(host, port), timeoutMs)
             socket.soTimeout = timeoutMs
             socket.getOutputStream().write(
-                "GET $DESCRIPTION_PATH HTTP/1.0\r\nHost: $host:$port\r\nConnection: close\r\n\r\n"
+                "GET $path HTTP/1.0\r\nHost: $host:$port\r\nConnection: close\r\n\r\n"
                     .toByteArray(Charsets.ISO_8859_1)
             )
             val text = String(readUpTo(socket, 256 * 1024), Charsets.UTF_8)
             val uuid = UDN.find(text)?.groupValues?.get(1)
             if (uuid == null || !text.contains(":device:MediaServer:")) null
-            else ServerInfo(port, uuid, NAME.find(text)?.groupValues?.get(1)?.trim().orEmpty().ifEmpty { host })
+            else ServerInfo(port, uuid, NAME.find(text)?.groupValues?.get(1)?.trim().orEmpty().ifEmpty { host }, path)
         }
     } catch (e: IOException) {
         null

@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.4.1). Leave blank to bump the newest tag."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -25,15 +30,25 @@ jobs:
         with:
           fetch-depth: 0 # tags are needed to work out the next version
 
-      # Next version = newest vX.Y tag with Y + 1 (v1.0 -> v1.1). Tag vX.0 by hand to
-      # start a new major version. versionCode only ever increases, as Android requires.
+      # A manual run can name the version. Otherwise next version = newest vX.Y or vX.Y.Z tag
+      # with Y + 1 (v1.0 -> v1.1, v1.4.1 -> v1.5). Tag vX.0 by hand to start a new major
+      # version. versionCode only ever increases, as Android requires.
       - name: Work out version
         id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
-          latest=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
-          latest=${latest:-v1.0}
-          major=${latest#v}; minor=${major#*.}; major=${major%%.*}
-          version="$major.$((minor + 1))"
+          if [ -n "$REQUESTED" ]; then
+            version=${REQUESTED#v}
+            if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+              echo "::error::Version must look like 1.4 or 1.4.1, got '$REQUESTED'"; exit 1
+            fi
+          else
+            latest=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1)
+            latest=${latest:-v1.0}
+            major=${latest#v}; minor=${major#*.}; minor=${minor%%.*}; major=${major%%.*}
+            version="$major.$((minor + 1))"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "versionCode=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
           echo "Building version $version"
@@ -78,8 +93,10 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    # Every successful build of main becomes a release.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Every successful build of main becomes a release, as does a manual run of main.
+    if: >
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
     permissions:
