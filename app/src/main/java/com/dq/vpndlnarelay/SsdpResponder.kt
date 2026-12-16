@@ -19,6 +19,11 @@ import kotlin.concurrent.thread
  *
  * In phone-only mode it answers only probes sent by apps on this device, points them at loopback,
  * and sends announcements with a TTL of 0 so they never leave the device.
+ *
+ * After [idleTimeoutMs] (read each time, so a new setting applies at once) with no device connected to the relay (0 = never), it stops multicasting:
+ * no announcements, no answers, and it leaves the multicast group so the Wi-Fi multicast lock can
+ * be dropped. It does not say goodbye, so clients that already know the relay can still connect,
+ * and any connection, or [resume], turns discovery back on.
  */
 class SsdpResponder(
     private val uuid: String,
@@ -26,9 +31,17 @@ class SsdpResponder(
     private val descriptionPath: String,
     private val scheme: String,
     private val phoneOnly: Boolean,
+    private val idleTimeoutMs: () -> Long,
     private val log: (String) -> Unit,
+    private val onPausedChanged: (Boolean) -> Unit,
     private val onAddressesChanged: (List<String>) -> Unit,
 ) {
+    @Volatile private var resumeRequested = false
+    /** Turns discovery back on after it paused for lack of clients. */
+    fun resume() {
+        resumeRequested = true
+    }
+
     private val group = InetAddress.getByName(GROUP)
     private val groupSocketAddress = InetSocketAddress(group, PORT)
     private val socket = MulticastSocket(null as SocketAddress?)
@@ -69,14 +82,56 @@ class SsdpResponder(
         val packet = DatagramPacket(ByteArray(2048), 2048)
         var lastRefresh = 0L
         var lastAlive = 0L
+        var wasAllowed = false
+        var paused = false
+        var pausedAt = 0L
+        var activeSince = System.currentTimeMillis()
         while (running) {
             val now = System.nanoTime() / 1_000_000
+            val wallNow = System.currentTimeMillis()
+            if (paused) {
+                // Woken by a client that connected anyway (it remembered the relay), or by the user.
+                if (resumeRequested || ClientTracker.lastActivity() > pausedAt) {
+                    paused = false
+                    resumeRequested = false
+                    activeSince = wallNow
+                    log("Discovery resumed")
+                    onPausedChanged(false)
+                    lans = emptyList() // rejoin the group on every interface
+                    lastRefresh = 0
+                    lastAlive = 0
+                } else {
+                    try {
+                        Thread.sleep(1000)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
+                    continue
+                }
+            } else {
+                resumeRequested = false
+                val idleSince = maxOf(activeSince, ClientTracker.lastActivity())
+                val timeout = idleTimeoutMs()
+                if (timeout > 0 && wallNow - idleSince >= timeout) {
+                    paused = true
+                    pausedAt = wallNow
+                    leaveAll()
+                    log("No clients for ${timeout / 60_000} min: discovery paused until a device connects or you resume it")
+                    onPausedChanged(true)
+                    continue
+                }
+            }
             try {
                 if (now - lastRefresh >= REFRESH_MS) {
                     lastRefresh = now
                     if (refreshInterfaces()) lastAlive = 0
                 }
-                if (now - lastAlive >= ALIVE_MS) {
+                // Announce straight away when the network becomes trusted, and never while it isn't.
+                val allowed = lans.any { sharingAllowed(it) }
+                if (allowed && !wasAllowed) lastAlive = 0
+                wasAllowed = allowed
+                if (allowed && now - lastAlive >= ALIVE_MS) {
                     lastAlive = now
                     notifyAll("ssdp:alive")
                 }
@@ -97,12 +152,7 @@ class SsdpResponder(
         val before = lans.map { "${it.nif.name}/${it.address.hostAddress}" }
         val after = current.map { "${it.nif.name}/${it.address.hostAddress}" }
         if (before == after) return false
-        for (lan in lans) {
-            try {
-                socket.leaveGroup(groupSocketAddress, lan.nif)
-            } catch (_: IOException) {
-            }
-        }
+        leaveAll()
         lans = current.filter { lan ->
             try {
                 socket.joinGroup(groupSocketAddress, lan.nif)
@@ -115,6 +165,15 @@ class SsdpResponder(
         log(if (lans.isEmpty()) "No Wi-Fi network to share on" else "Sharing on ${after.joinToString()}")
         onAddressesChanged(lans.map { "${it.address.hostAddress}" })
         return true
+    }
+
+    private fun leaveAll() {
+        for (lan in lans) {
+            try {
+                socket.leaveGroup(groupSocketAddress, lan.nif)
+            } catch (_: IOException) {
+            }
+        }
     }
 
     private fun answer(packet: DatagramPacket) {
@@ -139,6 +198,8 @@ class SsdpResponder(
 
     private fun notifyAll(nts: String) {
         for (lan in lans) {
+            // Announce only on interfaces that may be served (byebye goes out everywhere).
+            if (nts == "ssdp:alive" && !sharingAllowed(lan)) continue
             val location = location(advertisedHost(lan))
             MulticastSocket().use { out ->
                 out.networkInterface = lan.nif
@@ -159,13 +220,16 @@ class SsdpResponder(
         }
     }
 
+    /** Phone-only mode never leaves the phone; otherwise [lan] must be the trusted Wi-Fi network. */
+    private fun sharingAllowed(lan: LanInterfaces.Lan) = phoneOnly || TrustedNetworks.allowsLan(lan.nif.name)
+
     /** Where to tell [peer] the relay is, or null when [peer] must not be answered at all. */
     private fun locationFor(peer: InetAddress): String? =
         if (phoneOnly) {
             // Apps on the phone probe from one of its own addresses, never from another device.
             if (LanInterfaces.isOwnAddress(peer)) location(LanInterfaces.LOOPBACK) else null
         } else {
-            lans.firstOrNull { it.contains(peer) }?.let { location(advertisedHost(it)) }
+            lans.firstOrNull { it.contains(peer) }?.takeIf { sharingAllowed(it) }?.let { location(advertisedHost(it)) }
         }
 
     private fun advertisedHost(lan: LanInterfaces.Lan) =
