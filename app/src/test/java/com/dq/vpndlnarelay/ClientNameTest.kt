@@ -22,15 +22,29 @@ class ConnectedCountTest {
         ClientTracker.Client(ip, ip, 0, lastSeen, connections, 0, blocked, false)
 
     @Test
-    fun countsStreamingAndRecentlySeenDevicesButNotBlockedOrStaleOnes() {
-        val now = 10 * 60_000L
+    fun withATimeoutOnlyRecentActivityCountsNotAnOpenConnection() {
+        val now = 60 * 60_000L
+        val timeout = 5 * 60_000L
         val clients = listOf(
-            client("a", connections = 1, lastSeen = 0), // streaming
-            client("b", connections = 0, lastSeen = now - 30_000), // browsing
-            client("c", connections = 0, lastSeen = now - 5 * 60_000), // gone quiet
-            client("d", connections = 1, lastSeen = now, blocked = true),
+            client("streaming", connections = 1, lastSeen = now - 1_000),
+            client("browsing", connections = 0, lastSeen = now - 3 * 60_000),
+            client("paused", connections = 1, lastSeen = now - 6 * 60_000), // open but idle: not connected
+            client("gone", connections = 0, lastSeen = now - 6 * 60_000),
+            client("blocked", connections = 1, lastSeen = now, blocked = true),
         )
-        assertEquals(2, ClientNames.connectedCount(clients, now))
+        assertEquals(2, ClientNames.connectedCount(clients, now, timeout))
+        assertEquals(now - 3 * 60_000 + timeout, ClientNames.connectedUntil(now - 3 * 60_000, timeout))
+    }
+
+    @Test
+    fun withNoTimeoutAnOpenConnectionOrARecentRequestCounts() {
+        val now = 60 * 60_000L
+        val clients = listOf(
+            client("paused", connections = 1, lastSeen = now - 30 * 60_000),
+            client("browsing", connections = 0, lastSeen = now - 30_000),
+            client("gone", connections = 0, lastSeen = now - 3 * 60_000),
+        )
+        assertEquals(2, ClientNames.connectedCount(clients, now, idleTimeoutMs = 0))
     }
 
     @Test
