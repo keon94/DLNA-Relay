@@ -1,12 +1,21 @@
 package com.dq.vpndlnarelay
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.location.LocationManager
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -23,11 +33,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,39 +49,87 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.dq.vpndlnarelay.ui.theme.VPNDLNARelayTheme
+import kotlinx.coroutines.delay
 import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
+    // A notification can ask for a page; the activity is singleTop, so it may arrive in onNewIntent.
+    private var requestedScreen by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requestedScreen = intent.getStringExtra(EXTRA_SCREEN)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        requestedScreen = intent.getStringExtra(EXTRA_SCREEN)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val exit = { finishAndRemoveTask() }
+        RelayState.exitListener = exit
+        lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+            override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
+                if (RelayState.exitListener === exit) RelayState.exitListener = null
+            }
+        })
         setContent {
             VPNDLNARelayTheme {
+                var screen by rememberSaveable { mutableStateOf(SCREEN_MAIN) }
+                LaunchedEffect(requestedScreen) {
+                    requestedScreen?.let { screen = it }
+                    requestedScreen = null
+                }
+                BackHandler(enabled = screen != SCREEN_MAIN) { screen = SCREEN_MAIN }
+                val back = { screen = SCREEN_MAIN }
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    RelayScreen(Modifier.padding(innerPadding))
+                    when (screen) {
+                        SCREEN_TRUSTED -> TrustedNetworksScreen(onBack = back, Modifier.padding(innerPadding))
+                        SCREEN_CLIENTS -> ClientsScreen(onBack = back, Modifier.padding(innerPadding))
+                        SCREEN_SETTINGS -> SettingsScreen(onBack = back, Modifier.padding(innerPadding))
+                        else -> RelayScreen(onOpen = { screen = it }, Modifier.padding(innerPadding))
+                    }
                 }
             }
         }
     }
+
+    companion object {
+        const val EXTRA_SCREEN = "screen"
+        const val SCREEN_MAIN = "main"
+        const val SCREEN_TRUSTED = "trusted"
+        const val SCREEN_CLIENTS = "clients"
+        const val SCREEN_SETTINGS = "settings"
+    }
 }
 
 @Composable
-fun RelayScreen(modifier: Modifier = Modifier) {
+fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var host by remember { mutableStateOf(RelayPrefs.host(context)) }
     var port by remember { mutableStateOf(RelayPrefs.port(context).takeIf { it > 0 }?.toString().orEmpty()) }
     var scanning by remember { mutableStateOf(false) }
-    var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
+    // Set in Settings; this screen is recreated when coming back from there.
+    val phoneOnly = remember { RelayPrefs.phoneOnly(context) }
     var useUrl by remember { mutableStateOf(RelayPrefs.useUrl(context)) }
     var url by remember { mutableStateOf(RelayPrefs.url(context)) }
-    var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
-    var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
     val parsedUrl = DescriptionUrl.parse(url)
     val urlValid = parsedUrl != null
 
-    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+    // Location is what lets Android reveal the Wi-Fi network's name and BSSID, for trusted networks.
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        WifiWatcher.start(context)
+    }
     LaunchedEffect(Unit) {
-        permissions.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, ACCESS_LOCAL_NETWORK))
+        TrustedNetworks.load(context)
+        WifiWatcher.start(context)
+        permissions.launch(
+            arrayOf(
+                Manifest.permission.POST_NOTIFICATIONS,
+                ACCESS_LOCAL_NETWORK,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        )
     }
     // The service finds the port on its own when the saved one stops working.
     LaunchedEffect(RelayState.discoveredPort) {
@@ -82,6 +143,15 @@ fun RelayScreen(modifier: Modifier = Modifier) {
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val active = ClientTracker.clients.count { it.connections > 0 }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_CLIENTS) }) {
+                Text(if (active > 0) "Clients ($active active)" else "Clients")
+            }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_TRUSTED) }) { Text("Trusted networks") }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_SETTINGS) }) { Text("Settings") }
+        }
+        WifiTrustRow(phoneOnly)
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -116,41 +186,6 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (parsedUrl != null && parsedUrl.https) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Allow self-signed certificate", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            if (allowSelfSigned) "The first certificate the server shows is trusted; a different one later is refused"
-                            else "The server's certificate must be trusted by this phone",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Switch(
-                        checked = allowSelfSigned,
-                        onCheckedChange = {
-                            allowSelfSigned = it
-                            RelayPrefs.saveAllowSelfSigned(context, it)
-                        },
-                    )
-                }
-                if (allowSelfSigned) {
-                    OutlinedButton(
-                        onClick = {
-                            val authority = "${parsedUrl.host}:${parsedUrl.port}"
-                            RelayPrefs.forgetPin(context, authority)
-                            RelayState.log("Forgot the saved certificate of $authority; the next one it shows will be trusted")
-                            if (RelayState.running) {
-                                save()
-                                RelayService.start(context)
-                            }
-                        },
-                    ) { Text("Forget saved certificate") }
-                }
-            }
         } else {
             OutlinedTextField(
                 value = host,
@@ -194,50 +229,6 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                 ) { Text(if (scanning) "Scanning…" else "Scan for port") }
             }
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Only this phone", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (phoneOnly) "Only apps on this phone can see the server"
-                    else "Devices on the same Wi-Fi can see the server",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Switch(
-                checked = phoneOnly,
-                onCheckedChange = {
-                    phoneOnly = it
-                    RelayPrefs.savePhoneOnly(context, it)
-                    // The sockets are bound per mode, so switching restarts a running relay.
-                    if (RelayState.running) RelayService.start(context)
-                },
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Serve HTTPS to clients", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (serveTls) "Clients must accept the relay's self-signed certificate"
-                    else "Clients connect over plain HTTP, like any DLNA server",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Switch(
-                checked = serveTls,
-                onCheckedChange = {
-                    serveTls = it
-                    RelayPrefs.saveServeTls(context, it)
-                    // The listening socket is plain or TLS, so switching restarts a running relay.
-                    if (RelayState.running) RelayService.start(context)
-                },
-            )
-        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 enabled = if (useUrl) urlValid else host.isNotBlank(),
@@ -254,6 +245,19 @@ fun RelayScreen(modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
+        if (RelayState.running && RelayState.discoveryPaused) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Discovery paused: no clients for a while. Devices that know the relay can still connect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = { RelayService.resumeDiscovery(context) }) { Text("Resume discovery") }
+            }
+        }
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             items(RelayState.log) { line ->
                 Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -261,5 +265,317 @@ fun RelayScreen(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** The current Wi-Fi network, whether the relay may be shared on it, and a Trust / Untrust button. */
+@Composable
+private fun WifiTrustRow(phoneOnly: Boolean) {
+    val context = LocalContext.current.applicationContext
+    val network = WifiWatcher.current
+    val trusted = network != null && TrustedNetworks.isTrusted(network)
+    var confirmOpen by remember { mutableStateOf<WifiNetwork?>(null) }
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                when {
+                    network != null -> "Wi-Fi: ${network.ssid}" + if (network.open) " (open)" else ""
+                    WifiWatcher.onHiddenWifi -> "Wi-Fi: unknown network"
+                    else -> "Not on Wi-Fi"
+                },
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                when {
+                    phoneOnly -> "Sharing with apps on this phone only, so the network does not need to be trusted"
+                    trusted -> "Trusted: devices on this network can use the relay"
+                    network != null -> "Not trusted: the relay is blocked on this network"
+                    WifiWatcher.onHiddenWifi && !locationEnabled(context) ->
+                        "Turn on Location so the app can tell which Wi-Fi network this is"
+                    WifiWatcher.onHiddenWifi -> "Allow location access so the app can tell which Wi-Fi network this is"
+                    else -> "The relay is shared only on trusted Wi-Fi networks"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (network != null) {
+            if (trusted) {
+                OutlinedButton(onClick = { TrustedNetworks.remove(context, network.bssid) }) { Text("Untrust network") }
+            } else {
+                Button(
+                    onClick = { if (network.open) confirmOpen = network else TrustedNetworks.trust(context, network) },
+                ) { Text("Trust network") }
+            }
+        }
+    }
+
+    confirmOpen?.let { open ->
+        AlertDialog(
+            onDismissRequest = { confirmOpen = null },
+            title = { Text("Trust an open network?") },
+            text = {
+                Text(
+                    "“${open.ssid}” is an open Wi-Fi network: anyone nearby can join it. While the relay " +
+                        "is on, they can browse and play your whole media library, and DLNA has no password."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    TrustedNetworks.trust(context, open)
+                    confirmOpen = null
+                }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { confirmOpen = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** Lists the trusted networks, each removable. */
+@Composable
+fun TrustedNetworksScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { TrustedNetworks.load(context) }
+    val current = WifiWatcher.current?.bssid
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Back") }
+            Text("Trusted networks", style = MaterialTheme.typography.headlineSmall)
+        }
+        Text(
+            "The relay is only shared with other devices while the phone is on one of these Wi-Fi access " +
+                "points. Everywhere else it refuses connections and does not answer discovery.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val entries = TrustedNetworks.entries.toList().sortedBy { it.second.ssid.lowercase() }
+        if (entries.isEmpty()) {
+            Text("No trusted networks yet. Use “Trust network” on the main screen while connected to one.")
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(entries, key = { it.first }) { (bssid, entry) ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(entry.ssid, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            bssid + if (bssid == current) " · connected" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                    }
+                    OutlinedButton(onClick = { TrustedNetworks.remove(context, bssid) }) { Text("Remove") }
+                }
+            }
+        }
+    }
+}
+
+/** Devices using the relay since it started, each of which can be disconnected (and blocked). */
+@Composable
+fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    // "Last seen" is relative, so recompose now and then.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Back") }
+            Text("Clients", style = MaterialTheme.typography.headlineSmall)
+        }
+        Text(
+            "Devices that used the relay since it started. Disconnect cuts a device off and blocks its IP " +
+                "address until the relay restarts, as players otherwise reconnect within seconds. At most " +
+                "${ClientTracker.MAX_DEVICES} devices can use the relay at once. A device that " +
+                "changes its address gets past the block; to keep everyone out, untrust the network.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (!RelayState.running) Text("The relay is not running.")
+        else if (ClientTracker.clients.isEmpty()) Text("No devices have connected yet.")
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(ClientTracker.clients, key = { it.ip }) { client ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            client.name + if (client.thisPhone) " (this phone)" else "",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            listOf(
+                                client.ip,
+                                when {
+                                    client.blocked -> "blocked"
+                                    client.connections > 0 ->
+                                        "active · ${client.connections} connection" + if (client.connections > 1) "s" else ""
+                                    else -> "last seen ${ago(now - client.lastSeen)}"
+                                },
+                                formatBytes(client.bytes),
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (client.blocked) {
+                        OutlinedButton(onClick = { ClientTracker.unblock(client.ip) }) { Text("Unblock") }
+                    } else {
+                        Button(onClick = { ClientTracker.disconnect(client.ip) }) { Text("Disconnect") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** App settings. Changes are saved and take effect at once. */
+@Composable
+fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current.applicationContext
+    var idleMinutes by remember { mutableStateOf(RelayPrefs.idleMinutes(context).toString()) }
+    var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
+    var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
+    var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
+    fun setPhoneOnly(value: Boolean) {
+        if (value == phoneOnly) return
+        phoneOnly = value
+        RelayPrefs.savePhoneOnly(context, value)
+        // The sockets are bound per mode, so switching restarts a running relay.
+        if (RelayState.running) RelayService.start(context)
+    }
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Back") }
+            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+        }
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Share with", style = MaterialTheme.typography.titleMedium)
+            ChoiceRow(
+                selected = !phoneOnly,
+                title = "Devices on trusted Wi-Fi",
+                detail = "TVs and players on the same Wi-Fi find the relay and play through it.",
+            ) { setPhoneOnly(false) }
+            ChoiceRow(
+                selected = phoneOnly,
+                title = "Apps on this phone only",
+                detail = "For watching on the phone itself, in apps like VLC, Kodi or BubbleUPnP. The relay is " +
+                    "reachable only from inside the phone (127.0.0.1), on any network, and no other device can " +
+                    "see or reach it.",
+            ) { setPhoneOnly(true) }
+
+            Text("HTTPS", style = MaterialTheme.typography.titleMedium)
+            SwitchRow(
+                title = "Serve HTTPS to clients",
+                detail = if (serveTls) "Clients must accept the relay's self-signed certificate. Many TVs do not support HTTPS."
+                else "Clients connect over plain HTTP, like any DLNA server.",
+                checked = serveTls,
+            ) {
+                serveTls = it
+                RelayPrefs.saveServeTls(context, it)
+                // The listening socket is plain or TLS, so switching restarts a running relay.
+                if (RelayState.running) RelayService.start(context)
+            }
+            SwitchRow(
+                title = "Allow self-signed server certificate",
+                detail = (if (allowSelfSigned) "The first certificate an https:// server shows is trusted; a different one later is refused."
+                else "An https:// server's certificate must be trusted by this phone.") +
+                    " Applies to https:// description URLs.",
+                checked = allowSelfSigned,
+            ) {
+                allowSelfSigned = it
+                RelayPrefs.saveAllowSelfSigned(context, it)
+            }
+            val savedUrl = DescriptionUrl.parse(RelayPrefs.url(context))?.takeIf { it.https }
+            if (allowSelfSigned && savedUrl != null) {
+                OutlinedButton(
+                    onClick = {
+                        val authority = "${savedUrl.host}:${savedUrl.port}"
+                        RelayPrefs.forgetPin(context, authority)
+                        RelayState.log("Forgot the saved certificate of $authority; the next one it shows will be trusted")
+                        if (RelayState.running) RelayService.start(context)
+                    },
+                ) { Text("Forget saved certificate of ${savedUrl.host}") }
+            }
+
+            Text("Discovery", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = idleMinutes,
+                onValueChange = { value ->
+                    idleMinutes = value.filter { it.isDigit() }.take(4)
+                    idleMinutes.toIntOrNull()?.let { RelayPrefs.saveIdleMinutes(context, it) }
+                },
+                label = { Text("Pause discovery after (minutes without clients)") },
+                placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
+                supportingText = {
+                    Text(
+                        "With no device connected for this long, the relay stops multicasting to save battery. " +
+                            "Any connection, or Resume discovery, turns it back on. 0 = never pause. " +
+                            "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
+                    )
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun ChoiceRow(selected: Boolean, title: String, detail: String, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+private fun ago(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return when {
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60} min ago"
+        else -> "${s / 3600} h ago"
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    bytes >= 1L shl 10 -> "%.0f KB".format(bytes / (1L shl 10).toDouble())
+    else -> "$bytes B"
+}
+
+private fun locationEnabled(context: Context) =
+    context.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
 
 private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"

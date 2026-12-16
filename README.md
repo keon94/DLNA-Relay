@@ -32,9 +32,34 @@ clash with the real server when both are visible.
 ## Usage
 
 1. Connect the phone's VPN so the media server's IP is reachable.
-2. Enter the server's IP. Leave the port blank to auto-detect, or tap **Scan for port**.
-3. Tap **Start**. The status line shows the address the relay is shared at.
-4. Tap **Stop** in the app or in the notification to turn it off.
+2. On the Wi-Fi you want to share on, tap **Trust network** (see below).
+3. Enter the server's IP. Leave the port blank to auto-detect, or tap **Scan for port**.
+4. Tap **Start**. The status line shows the address the relay is shared at.
+5. Tap **Stop** in the app or in the notification to turn it off.
+
+### Trusted networks
+
+The relay is only shared on Wi-Fi networks you have trusted. On any other network it refuses every
+connection and does not answer or send discovery messages, so joining a café's Wi-Fi with the relay
+on does not expose your library. The log says when sharing is blocked and why.
+
+- **Trust network** on the main screen trusts the Wi-Fi the phone is on. For an open network (no
+  password, including "Enhanced Open"), it first warns that anyone nearby could use the relay.
+- Once trusted, the button becomes **Untrust network**, which removes it again.
+- **Trusted networks** on the main screen lists every trusted network, each with a **Remove** button.
+- Networks are trusted per access point (BSSID), so a network with several access points, or a
+  mesh, needs each one trusted while connected to it. The network's name and security type are
+  saved with it and must match too, so a rogue access point copying a trusted BSSID is refused.
+- Trust covers the Wi-Fi only: devices on the phone's hotspot, USB tethering or Ethernet are never
+  served on the strength of the Wi-Fi being trusted.
+- **Share with: Apps on this phone only** (Settings) never leaves the phone, so it works on any
+  network.
+- Connections already streaming when a network is untrusted finish; new ones are refused.
+
+Android only tells apps which Wi-Fi network they are on when they have the location permission and
+Location is turned on, so the app asks for it. While the relay runs, it also runs as a location
+foreground service so Android keeps telling it with the screen off. The app never reads your
+location.
 
 ### Description URL
 
@@ -45,7 +70,7 @@ and servers that don't use Kodi's `/DeviceDescription.xml` path work too.
 
 Both `http://` and `https://` URLs work. With `https://` the phone talks TLS to the server, and the
 server's certificate must be trusted by the phone. Most home servers use a self-signed
-certificate; for those, turn on **Allow self-signed certificate**. The relay then trusts the
+certificate; for those, turn on **Allow self-signed server certificate** in **Settings**. The relay then trusts the
 certificate the server shows the first time (its SHA-256 fingerprint is written to the log) and
 refuses to connect if a different one ever appears, so nobody can later impersonate the server.
 If the server's certificate changed on purpose, tap **Forget saved certificate** to trust the new
@@ -54,7 +79,7 @@ one.
 ### HTTPS to clients
 
 Clients on the Wi-Fi talk plain HTTP to the relay by default, as with any DLNA server. Turn on
-**Serve HTTPS to clients** to have the relay serve HTTPS instead; it advertises an `https://`
+**Serve HTTPS to clients** in **Settings** to have the relay serve HTTPS instead; it advertises an `https://`
 location over SSDP and rewrites the server's links to `https://`. This works whether the server
 itself is reached over HTTP or HTTPS.
 
@@ -63,10 +88,12 @@ clients have to accept it. It can't reuse the server's certificate, since the ph
 server's private key. Many TVs and DLNA players don't support HTTPS at all, so leave this off unless
 your clients do.
 
-### Only this phone
+### Share with: apps on this phone only
 
-Turn on **Only this phone** to serve the library to media apps on the phone itself (VLC, Kodi,
-BubbleUPnP…) instead of to the whole Wi-Fi. Switching it while the relay runs restarts the relay.
+By default the relay is shared with devices on the trusted Wi-Fi: TVs and players find it and play
+through it. In **Settings → Share with**, choose **Apps on this phone only** to serve the library
+to media apps on the phone itself (VLC, Kodi, BubbleUPnP…) instead, for watching on the phone.
+Changing it while the relay runs restarts the relay.
 
 - The relay listens on `127.0.0.1` only, so no other device can connect to it, whatever network
   the phone is on.
@@ -78,6 +105,37 @@ line, `http://127.0.0.1:49200/DeviceDescription.xml`, which any app that can add
 can use. Being *found* automatically does need the phone to be on a Wi-Fi network: Android only
 lets an app send the SSDP probe over a real network interface, so with no Wi-Fi the app's probe
 never leaves it and nothing discovers the relay on its own.
+
+### Clients
+
+**Clients** on the main screen lists the devices that used the relay since it started: their name
+(from the player's User-Agent, or the network's hostname), IP address, whether they are streaming
+now or when they were last seen, and how much they downloaded. **Disconnect** cuts a device off and
+blocks it (by IP address) until the relay restarts or you tap **Unblock**; players reconnect within
+seconds, so a plain disconnect would not last. Android does not give apps other devices' MAC
+addresses, so a device that changes its IP address gets past the block; to keep everyone out,
+untrust the network.
+
+At most 5 devices can use the relay at once. A new device takes the place of the longest-idle one;
+when all 5 are streaming, it is refused until you disconnect one. Blocked devices do not count. At
+most 5 connect notifications are shown a minute.
+
+### Idle discovery pause
+
+If no device has had a connection open for 5 minutes (change it in **Settings**; 0 = never), the
+relay stops multicasting: no announcements, no answers to discovery, and it drops the Wi-Fi
+multicast lock to save battery. It does not announce that it is leaving, so devices that already
+know the relay can still connect, and any connection turns discovery back on. So does **Resume
+discovery** in the app or the notification, or restarting the relay.
+
+You get a notification when a device connects for the first time since the relay started, or
+again after 10 minutes idle, with a **Disconnect** button of its own. Apps on the phone itself are
+listed but do not notify.
+
+### Notification
+
+While the relay runs it stays in the notification area. The notification shows the relay's status
+and whether the current Wi-Fi is trusted, and its **Exit** button stops the relay and closes the app.
 
 If the system stops the app in the background, set its battery usage to "Unrestricted".
 
@@ -108,8 +166,8 @@ adds no wakeups. A Wi-Fi drop on the phone shows up as "No Wi-Fi network to shar
 ## Security
 
 - **There is no authentication.** DLNA has none, so anyone on the same Wi-Fi can browse and play
-  the library while the relay is on. Do not turn it on on public or untrusted networks.
-  On such networks, use **Only this phone**.
+  the library while the relay is on. That is why it is only shared on trusted networks; on any
+  other network, share with **Apps on this phone only**.
 - The relay only serves peers on the same subnet as one of the phone's local interfaces.
   Connections arriving over cellular or the VPN are dropped, and SSDP probes from outside the
   local subnet are ignored.

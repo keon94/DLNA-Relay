@@ -1,5 +1,6 @@
 package com.dq.vpndlnarelay
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -24,26 +25,49 @@ class RelayService : Service() {
     @Volatile private var ssdp: SsdpResponder? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    @Volatile private var lastStatus = "Starting…"
+    @Volatile private var phoneOnly = false
+    @Volatile private var discoveryPaused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        if (intent?.action == ACTION_RESUME_DISCOVERY) {
+            ssdp?.resume()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_DISCONNECT_CLIENT) {
+            intent.getStringExtra(EXTRA_IP)?.let {
+                ClientTracker.disconnect(it)
+                getSystemService(NotificationManager::class.java).cancel(clientNotificationId(it))
+            }
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_STOP || intent?.action == ACTION_EXIT) {
             shutdown()
             stopSelf()
+            // Exit from the notification also closes the app if it is open.
+            if (intent.action == ACTION_EXIT) RelayState.requestExit()
             return START_NOT_STICKY
         }
+        val phoneOnly = RelayPrefs.phoneOnly(this)
+        this.phoneOnly = phoneOnly
+        lastStatus = "Starting…"
         createChannel()
-        startForeground(NOTIFICATION_ID, notification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        startInForeground()
+        TrustedNetworks.load(this)
+        // Keep the notification's Wi-Fi line current as the network or its trust changes.
+        RelayState.networkListener = { if (RelayState.running) refreshNotification() }
+        ClientTracker.onNewClient = { notifyClient(it) }
+        WifiWatcher.start(this)
         acquireLocks()
         stopWorker()
-        val phoneOnly = RelayPrefs.phoneOnly(this)
         val serveTls = RelayPrefs.serveTls(this)
         val url = if (RelayPrefs.useUrl(this)) DescriptionUrl.parse(RelayPrefs.url(this)) else null
         val selfSigned = RelayPrefs.allowSelfSigned(this)
         RelayState.setRunning(true)
         RelayState.log(
-            "VPN DLNA Relay ${appVersion()} started" + (if (phoneOnly) " (this phone only)" else "") +
+            "VPN DLNA Relay ${appVersion()} started" + (if (phoneOnly) " (apps on this phone only)" else "") +
                 (if (serveTls) " (HTTPS to clients)" else "")
         )
         if (RelayPrefs.useUrl(this) && url == null) {
@@ -59,6 +83,26 @@ class RelayService : Service() {
             else relayLoop(RelayPrefs.host(this), RelayPrefs.port(this), phoneOnly, serveTls)
         }
         return START_STICKY
+    }
+
+    /**
+     * Runs as a location service too when allowed, so Android keeps revealing which Wi-Fi network
+     * this is (needed for trusted networks) while the screen is off. Android refuses that type
+     * without the location permission, or when the service is restarted from the background.
+     */
+    private fun startInForeground() {
+        val notification = notification()
+        val withLocation = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        val canLocate = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (canLocate) {
+            try {
+                startForeground(NOTIFICATION_ID, notification, withLocation)
+                return
+            } catch (e: RuntimeException) {
+                RelayState.log("Cannot track the Wi-Fi network in the background: ${e.message}")
+            }
+        }
+        startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
     }
 
     override fun onDestroy() {
@@ -175,7 +219,10 @@ class RelayService : Service() {
                         "${relay.scheme}://${LanInterfaces.LOOPBACK}:${relay.port}${server.descriptionPath}"
                 )
             }
-            ssdp = SsdpResponder(relayUuid, relay.port, server.descriptionPath, relay.scheme, phoneOnly, RelayState::log) { addresses ->
+            ssdp = SsdpResponder(
+                relayUuid, relay.port, server.descriptionPath, relay.scheme, phoneOnly,
+                { RelayPrefs.idleMinutes(this) * 60_000L }, RelayState::log, ::discoveryPaused,
+            ) { addresses ->
                 // Phone-only mode serves on loopback, so its address does not follow the Wi-Fi.
                 if (!phoneOnly) report(
                     if (addresses.isEmpty()) "$sharing — waiting for Wi-Fi"
@@ -201,14 +248,44 @@ class RelayService : Service() {
         packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)).versionName ?: "?"
 
     private fun report(status: String) {
+        lastStatus = status
         RelayState.setStatus(status)
         RelayState.log(status)
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(status))
+        refreshNotification()
+    }
+
+    /** Discovery paused for lack of clients (or resumed): hold the multicast lock only while needed. */
+    private fun discoveryPaused(paused: Boolean) {
+        discoveryPaused = paused
+        RelayState.setDiscoveryPaused(paused)
+        if (paused) {
+            multicastLock?.takeIf { it.isHeld }?.release()
+        } else {
+            multicastLock?.takeIf { !it.isHeld }?.acquire()
+        }
+        refreshNotification()
+    }
+
+    private fun refreshNotification() {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+    }
+
+    /** One line on whether the relay may be shared on the current network, for the notification. */
+    private fun networkLine(): String {
+        if (phoneOnly) return "Sharing with apps on this phone only: works on any network"
+        val network = WifiWatcher.current
+        return when {
+            network != null && TrustedNetworks.isTrusted(network) -> "Wi-Fi: ${network.ssid} — trusted"
+            network != null -> "Wi-Fi: ${network.ssid} — not trusted, sharing blocked"
+            WifiWatcher.onHiddenWifi -> "Wi-Fi: unknown (allow location access) — sharing blocked"
+            else -> "No Wi-Fi — sharing blocked"
+        }
     }
 
     private fun stopServers() {
         ssdp?.stop()
         ssdp = null
+        if (discoveryPaused) discoveryPaused(false)
         http?.stop()
         http = null
     }
@@ -222,6 +299,9 @@ class RelayService : Service() {
     }
 
     private fun shutdown() {
+        RelayState.networkListener = null
+        ClientTracker.onNewClient = null
+        ClientTracker.reset()
         stopWorker()
         releaseLocks()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -240,37 +320,88 @@ class RelayService : Service() {
     private fun releaseLocks() {
         wakeLock?.release()
         wakeLock = null
-        multicastLock?.release()
+        // It may already be released while discovery is paused.
+        multicastLock?.takeIf { it.isHeld }?.release()
         multicastLock = null
     }
 
     private fun createChannel() {
-        val channel = NotificationChannel(CHANNEL_ID, "Relay status", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Relay status", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(
+            NotificationChannel(CLIENTS_CHANNEL_ID, "Device connections", NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = "A device started using the relay" }
+        )
     }
 
-    private fun notification(text: String): Notification {
+    /** Tells the user a device started using the relay, with a button to disconnect it. */
+    private fun notifyClient(client: ClientTracker.Client) {
+        RelayState.log("${client.name} (${client.ip}) connected")
+        val id = clientNotificationId(client.ip)
+        val open = PendingIntent.getActivity(
+            this, id, Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_SCREEN, MainActivity.SCREEN_CLIENTS),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val disconnect = PendingIntent.getService(
+            this, id,
+            Intent(this, RelayService::class.java).setAction(ACTION_DISCONNECT_CLIENT).putExtra(EXTRA_IP, client.ip),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = Notification.Builder(this, CLIENTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_relay)
+            .setContentTitle("${client.name} connected")
+            .setContentText("${client.ip} is using the DLNA relay")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(null, "Disconnect", disconnect).build())
+            .build()
+        getSystemService(NotificationManager::class.java).notify(id, notification)
+    }
+
+    private fun clientNotificationId(ip: String) = CLIENT_NOTIFICATION_BASE + (ip.hashCode() and 0xFFFF)
+
+    private fun notification(): Notification {
+        val network = networkLine()
+        val paused = if (discoveryPaused) "\nDiscovery paused: no clients for a while" else ""
+        val text = "$lastStatus\n$network$paused"
+        val blocked = !phoneOnly && network.endsWith("blocked")
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
-        val stop = PendingIntent.getService(
-            this, 1, Intent(this, RelayService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
+        val exit = PendingIntent.getService(
+            this, 1, Intent(this, RelayService::class.java).setAction(ACTION_EXIT), PendingIntent.FLAG_IMMUTABLE
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_relay)
-            .setContentTitle("DLNA relay is on")
-            .setContentText(text)
+            .setContentTitle(if (blocked) "DLNA relay is on, blocked on this network" else "DLNA relay is on")
+            .setContentText(network)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .apply {
+                if (discoveryPaused) {
+                    val resume = PendingIntent.getService(
+                        this@RelayService, 2,
+                        Intent(this@RelayService, RelayService::class.java).setAction(ACTION_RESUME_DISCOVERY),
+                        PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    addAction(Notification.Action.Builder(null, "Resume discovery", resume).build())
+                }
+            }
+            .addAction(Notification.Action.Builder(null, "Exit", exit).build())
             .build()
     }
 
     companion object {
         private const val ACTION_STOP = "com.dq.vpndlnarelay.STOP"
+        private const val ACTION_EXIT = "com.dq.vpndlnarelay.EXIT"
+        private const val ACTION_RESUME_DISCOVERY = "com.dq.vpndlnarelay.RESUME_DISCOVERY"
+        private const val ACTION_DISCONNECT_CLIENT = "com.dq.vpndlnarelay.DISCONNECT_CLIENT"
+        private const val EXTRA_IP = "ip"
+        private const val CLIENTS_CHANNEL_ID = "clients"
+        private const val CLIENT_NOTIFICATION_BASE = 1000
         private const val CHANNEL_ID = "relay"
         private const val NOTIFICATION_ID = 1
         private const val RETRY_MS = 15_000L
@@ -279,6 +410,12 @@ class RelayService : Service() {
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, RelayService::class.java))
+        }
+
+        fun resumeDiscovery(context: Context) {
+            if (RelayState.running) {
+                context.startService(Intent(context, RelayService::class.java).setAction(ACTION_RESUME_DISCOVERY))
+            }
         }
 
         fun stop(context: Context) {

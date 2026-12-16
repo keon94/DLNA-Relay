@@ -20,6 +20,9 @@ object RelayState {
         private set
     var discoveredPort by mutableIntStateOf(0)
         private set
+    /** True while discovery is paused because no device used the relay for a while. */
+    var discoveryPaused by mutableStateOf(false)
+        private set
     val log = mutableStateListOf<String>()
 
     private val main = Handler(Looper.getMainLooper())
@@ -28,6 +31,15 @@ object RelayState {
     fun setRunning(value: Boolean) = main.post { running = value }
     fun setStatus(value: String) = main.post { status = value }
     fun setDiscoveredPort(value: Int) = main.post { discoveredPort = value }
+    fun setDiscoveryPaused(value: Boolean) = main.post { discoveryPaused = value }
+
+    /** Called (on the main thread) when the Wi-Fi network or the trusted list changes. */
+    @Volatile var networkListener: (() -> Unit)? = null
+    fun networkChanged() = main.post { networkListener?.invoke() }
+
+    /** Set by the open activity, to close itself when the relay is exited from the notification. */
+    @Volatile var exitListener: (() -> Unit)? = null
+    fun requestExit() = main.post { exitListener?.invoke() }
 
     fun log(message: String) {
         val line = "${clock.format(Date())}  $message"
@@ -51,6 +63,8 @@ object RelayPrefs {
     private const val KEY_ALLOW_SELF_SIGNED = "allow_self_signed"
     private const val KEY_SERVE_TLS = "serve_tls"
     private const val KEY_PIN_PREFIX = "pin:"
+    private const val KEY_IDLE_MINUTES = "idle_minutes"
+    const val DEFAULT_IDLE_MINUTES = 5
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -71,6 +85,13 @@ object RelayPrefs {
 
     fun forgetPin(context: Context, authority: String) {
         prefs(context).edit().remove("$KEY_PIN_PREFIX$authority").apply()
+    }
+
+    /** Minutes without clients before discovery pauses; 0 = never. */
+    fun idleMinutes(context: Context): Int = prefs(context).getInt(KEY_IDLE_MINUTES, DEFAULT_IDLE_MINUTES)
+
+    fun saveIdleMinutes(context: Context, minutes: Int) {
+        prefs(context).edit().putInt(KEY_IDLE_MINUTES, minutes).apply()
     }
 
     fun serveTls(context: Context): Boolean = prefs(context).getBoolean(KEY_SERVE_TLS, false)
