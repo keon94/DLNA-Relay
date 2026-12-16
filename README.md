@@ -108,7 +108,9 @@ never leaves it and nothing discovers the relay on its own.
 
 ### Clients
 
-**Clients** on the main screen lists the devices that used the relay since it started: their name
+The main screen and the notification show how many clients are connected: devices streaming now
+or that made a request in the last 2 minutes (players hold no connection open while you only
+browse). **Clients** on the main screen lists the devices that used the relay since it started: their name
 (from the player's User-Agent, or the network's hostname), IP address, whether they are streaming
 now or when they were last seen, and how much they downloaded. **Disconnect** cuts a device off and
 blocks it (by IP address) until the relay restarts or you tap **Unblock**; players reconnect within
@@ -134,8 +136,8 @@ listed but do not notify.
 
 ### Notification
 
-While the relay runs it stays in the notification area. The notification shows the relay's status
-and whether the current Wi-Fi is trusted, and its **Exit** button stops the relay and closes the app.
+While the relay runs it stays in the notification area. The notification shows the relay's status,
+how many clients are connected, and whether the current Wi-Fi is trusted, and its **Exit** button stops the relay and closes the app.
 
 If the system stops the app in the background, set its battery usage to "Unrestricted".
 
