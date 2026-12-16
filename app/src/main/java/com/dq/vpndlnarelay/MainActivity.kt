@@ -59,6 +59,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dq.vpndlnarelay.ui.theme.VPNDLNARelayTheme
@@ -118,6 +123,7 @@ class MainActivity : ComponentActivity() {
                         SCREEN_TRUSTED -> TrustedNetworksScreen(content)
                         SCREEN_CLIENTS -> ClientsScreen(content)
                         SCREEN_SETTINGS -> SettingsScreen(content)
+                        SCREEN_LOGS -> LogsScreen(content)
                         else -> RelayScreen(content)
                     }
                 }
@@ -131,11 +137,13 @@ class MainActivity : ComponentActivity() {
         const val SCREEN_TRUSTED = "trusted"
         const val SCREEN_CLIENTS = "clients"
         const val SCREEN_SETTINGS = "settings"
+        const val SCREEN_LOGS = "logs"
         private val TABS = listOf(
             SCREEN_MAIN to "Main",
             SCREEN_CLIENTS to "Clients",
             SCREEN_TRUSTED to "Networks",
             SCREEN_SETTINGS to "Settings",
+            SCREEN_LOGS to "Logs",
         )
     }
 }
@@ -181,22 +189,11 @@ fun RelayScreen(modifier: Modifier = Modifier) {
         RelayPrefs.saveUrl(context, useUrl, url.trim())
     }
 
-    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         WifiTrustRow(phoneOnly)
-        OutlinedTextField(
-            value = serverName,
-            onValueChange = {
-                serverName = it.take(64)
-                RelayPrefs.saveServerName(context, serverName)
-            },
-            label = { Text("Server name shown to devices") },
-            placeholder = { Text("The server's name + (VPN)") },
-            supportingText = {
-                Text("Blank = the server's own name with \" (VPN)\". Applies at once; some TVs show a new name only after refreshing their server list.")
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -274,6 +271,20 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                 ) { Text(if (scanning) "Scanning…" else "Scan for port") }
             }
         }
+        OutlinedTextField(
+            value = serverName,
+            onValueChange = {
+                serverName = it.take(64)
+                RelayPrefs.saveServerName(context, serverName)
+            },
+            label = { Text("Server name shown to devices") },
+            placeholder = { Text("The server's name + (VPN)") },
+            supportingText = {
+                Text("Blank = the server's own name with \" (VPN)\". Applies at once; some TVs show a new name only after refreshing their server list.")
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 enabled = if (useUrl) urlValid else host.isNotBlank(),
@@ -290,11 +301,44 @@ fun RelayScreen(modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        Text("Details are in the Logs tab.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** What the relay has been doing, newest first. */
+@Composable
+fun LogsScreen(modifier: Modifier = Modifier) {
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Newest first · last ${RelayState.log.size} entries",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(enabled = RelayState.log.isNotEmpty(), onClick = { RelayState.log.clear() }) { Text("Clear") }
+        }
+        if (RelayState.log.isEmpty()) Text("Nothing logged yet.")
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(RelayState.log) { line ->
                 Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             }
         }
+    }
+}
+
+/** A yellow "!" beside a trusted network that is open: anyone nearby can join it. */
+@Composable
+private fun OpenNetworkMark() {
+    Box(
+        Modifier.size(24.dp).background(Color(0xFFFFC107), CircleShape).semantics {
+            contentDescription = "Open network: anyone nearby can join it"
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("!", color = Color.Black, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -310,6 +354,7 @@ private fun WifiTrustRow(phoneOnly: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (trusted && network!!.open) OpenNetworkMark()
         Column(Modifier.weight(1f)) {
             Text(
                 when {
@@ -386,10 +431,11 @@ fun TrustedNetworksScreen(modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (entry.open) OpenNetworkMark()
                     Column(Modifier.weight(1f)) {
                         Text(entry.ssid, style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            bssid + if (bssid == current) " · connected" else "",
+                            bssid + (if (entry.open) " · open network" else "") + if (bssid == current) " · connected" else "",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                         )

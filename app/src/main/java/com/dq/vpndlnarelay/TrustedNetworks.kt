@@ -15,7 +15,11 @@ import java.util.concurrent.atomic.AtomicReference
 object TrustedNetworks {
     private const val FILE = "trusted_networks"
 
-    data class Entry(val ssid: String, val securityType: Int)
+    data class Entry(val ssid: String, val securityType: Int) {
+        /** Anyone nearby can join an open network (OWE encrypts, but still lets anyone in). */
+        val open get() = securityType == android.net.wifi.WifiInfo.SECURITY_TYPE_OPEN ||
+            securityType == android.net.wifi.WifiInfo.SECURITY_TYPE_OWE
+    }
 
     /** BSSID → what it was trusted as, observable by the UI. Only changed on the main thread. */
     val entries = mutableStateMapOf<String, Entry>()
