@@ -58,6 +58,7 @@ on does not expose your library. The log says when sharing is blocked and why.
   served on the strength of the Wi-Fi being trusted.
 - **Share with: Apps on this phone only** (Settings) never leaves the phone, so it works on any
   network.
+- Trusted open networks carry a yellow **!** on the Main and Networks tabs.
 - When the network stops being trusted (you untrust it, or the phone moves to another network or
   access point), new requests are refused at once, and if it is still untrusted 15 seconds later
   every client is disconnected. The grace period rides out the moments when Android briefly hides
