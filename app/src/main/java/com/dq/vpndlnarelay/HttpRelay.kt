@@ -81,17 +81,22 @@ class HttpRelay(
                 val allowed = if (phoneOnly) client.inetAddress.isLoopbackAddress
                 else LanInterfaces.sameLan(client.localAddress, client.inetAddress) &&
                     TrustedNetworks.allowsLan(NetworkInterface.getByInetAddress(client.localAddress)?.name)
-                if (!allowed) return
+                if (!allowed || ClientTracker.isBlocked(client.inetAddress.hostAddress.orEmpty())) return
                 client.soTimeout = CLIENT_HEAD_TIMEOUT_MS
                 client.tcpNoDelay = true
                 val input = BufferedInputStream(client.getInputStream(), BUFFER)
-                val output = client.getOutputStream()
                 val head = readHead(input) ?: return
                 client.soTimeout = 0
                 val requestLine = head.first().split(" ", limit = 3)
                 if (requestLine.size < 3) return
-                val relayAuthority = "${client.localAddress.hostAddress}:${client.localPort}"
-                handle(requestLine, head.drop(1), input, output, relayAuthority)
+                // Tracked from here on, so the device can be listed and disconnected; null if blocked.
+                val output = ClientTracker.connected(client, header(head.drop(1), "User-Agent")) ?: return
+                try {
+                    val relayAuthority = "${client.localAddress.hostAddress}:${client.localPort}"
+                    handle(requestLine, head.drop(1), input, output, relayAuthority)
+                } finally {
+                    ClientTracker.disconnected(client)
+                }
             }
         } catch (e: IOException) {
             // Clients routinely drop connections mid-stream (seeking, stopping playback).

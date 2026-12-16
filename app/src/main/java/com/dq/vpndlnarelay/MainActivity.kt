@@ -2,6 +2,7 @@ package com.dq.vpndlnarelay
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.location.LocationManager
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
@@ -31,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,10 +44,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.dq.vpndlnarelay.ui.theme.VPNDLNARelayTheme
+import kotlinx.coroutines.delay
 import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
+    // A notification can ask for a page; the activity is singleTop, so it may arrive in onNewIntent.
+    private var requestedScreen by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requestedScreen = intent.getStringExtra(EXTRA_SCREEN)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        requestedScreen = intent.getStringExtra(EXTRA_SCREEN)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val exit = { finishAndRemoveTask() }
@@ -57,19 +69,34 @@ class MainActivity : ComponentActivity() {
         })
         setContent {
             VPNDLNARelayTheme {
-                var showTrusted by rememberSaveable { mutableStateOf(false) }
-                BackHandler(enabled = showTrusted) { showTrusted = false }
+                var screen by rememberSaveable { mutableStateOf(SCREEN_MAIN) }
+                LaunchedEffect(requestedScreen) {
+                    requestedScreen?.let { screen = it }
+                    requestedScreen = null
+                }
+                BackHandler(enabled = screen != SCREEN_MAIN) { screen = SCREEN_MAIN }
+                val back = { screen = SCREEN_MAIN }
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    if (showTrusted) TrustedNetworksScreen(onBack = { showTrusted = false }, Modifier.padding(innerPadding))
-                    else RelayScreen(onOpenTrusted = { showTrusted = true }, Modifier.padding(innerPadding))
+                    when (screen) {
+                        SCREEN_TRUSTED -> TrustedNetworksScreen(onBack = back, Modifier.padding(innerPadding))
+                        SCREEN_CLIENTS -> ClientsScreen(onBack = back, Modifier.padding(innerPadding))
+                        else -> RelayScreen(onOpen = { screen = it }, Modifier.padding(innerPadding))
+                    }
                 }
             }
         }
     }
+
+    companion object {
+        const val EXTRA_SCREEN = "screen"
+        const val SCREEN_MAIN = "main"
+        const val SCREEN_TRUSTED = "trusted"
+        const val SCREEN_CLIENTS = "clients"
+    }
 }
 
 @Composable
-fun RelayScreen(onOpenTrusted: () -> Unit, modifier: Modifier = Modifier) {
+fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var host by remember { mutableStateOf(RelayPrefs.host(context)) }
     var port by remember { mutableStateOf(RelayPrefs.port(context).takeIf { it > 0 }?.toString().orEmpty()) }
@@ -109,9 +136,13 @@ fun RelayScreen(onOpenTrusted: () -> Unit, modifier: Modifier = Modifier) {
     }
 
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = onOpenTrusted) { Text("Trusted networks") }
+        Text("VPN DLNA Relay", style = MaterialTheme.typography.headlineSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val active = ClientTracker.clients.count { it.connections > 0 }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_CLIENTS) }) {
+                Text(if (active > 0) "Clients ($active active)" else "Clients")
+            }
+            OutlinedButton(onClick = { onOpen(MainActivity.SCREEN_TRUSTED) }) { Text("Trusted networks") }
         }
         WifiTrustRow(phoneOnly)
         Row(
@@ -399,6 +430,81 @@ fun TrustedNetworksScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+/** Devices using the relay since it started, each of which can be disconnected (and blocked). */
+@Composable
+fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    // "Last seen" is relative, so recompose now and then.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Back") }
+            Text("Clients", style = MaterialTheme.typography.headlineSmall)
+        }
+        Text(
+            "Devices that used the relay since it started. Disconnect cuts a device off and blocks it until " +
+                "the relay restarts, as players otherwise reconnect within seconds.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (!RelayState.running) Text("The relay is not running.")
+        else if (ClientTracker.clients.isEmpty()) Text("No devices have connected yet.")
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(ClientTracker.clients, key = { it.ip }) { client ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            client.name + if (client.thisPhone) " (this phone)" else "",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            listOf(
+                                client.ip,
+                                when {
+                                    client.blocked -> "blocked"
+                                    client.connections > 0 ->
+                                        "active · ${client.connections} connection" + if (client.connections > 1) "s" else ""
+                                    else -> "last seen ${ago(now - client.lastSeen)}"
+                                },
+                                formatBytes(client.bytes),
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (client.blocked) {
+                        OutlinedButton(onClick = { ClientTracker.unblock(client.ip) }) { Text("Unblock") }
+                    } else {
+                        Button(onClick = { ClientTracker.disconnect(client.ip) }) { Text("Disconnect") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun ago(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    return when {
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60} min ago"
+        else -> "${s / 3600} h ago"
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.1f GB".format(bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    bytes >= 1L shl 10 -> "%.0f KB".format(bytes / (1L shl 10).toDouble())
+    else -> "$bytes B"
 }
 
 private fun locationEnabled(context: Context) =

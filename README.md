@@ -103,6 +103,20 @@ can use. Being *found* automatically does need the phone to be on a Wi-Fi networ
 lets an app send the SSDP probe over a real network interface, so with no Wi-Fi the app's probe
 never leaves it and nothing discovers the relay on its own.
 
+### Clients
+
+**Clients** on the main screen lists the devices that used the relay since it started: their name
+(from the player's User-Agent, or the network's hostname), IP address, whether they are streaming
+now or when they were last seen, and how much they downloaded. **Disconnect** cuts a device off and
+blocks it (by IP address) until the relay restarts or you tap **Unblock**; players reconnect within
+seconds, so a plain disconnect would not last.
+
+You get a notification when a device connects for the first time since the relay started, or
+again after 10 minutes idle, with a **Disconnect** button of its own. Apps on the phone itself are
+listed but do not notify.
+
+### Notification
+
 While the relay runs it stays in the notification area. The notification shows the relay's status
 and whether the current Wi-Fi is trusted, and its **Exit** button stops the relay and closes the app.
 
