@@ -374,6 +374,7 @@ class RelayService : Service() {
         ClientTracker.onApprovalNeeded = null
         ClientTracker.onChanged = null
         main.removeCallbacks(clientCountTick)
+        main.removeCallbacks(untrustedCheck)
         ClientTracker.reset()
         clientCount = 0
         stopWorker()
@@ -456,13 +457,26 @@ class RelayService : Service() {
         }
     }
 
+    private val untrustedCheck = Runnable {
+        val network = WifiWatcher.current
+        if (RelayState.running && !phoneOnly && (network == null || !TrustedNetworks.isTrusted(network))) {
+            ClientTracker.disconnectAll("Network not trusted for ${UNTRUSTED_GRACE_MS / 1000} s, disconnected")
+        }
+    }
+
     /** On a network change: update the notification, and cut everyone off if it is no longer trusted. */
     private fun networkChanged() {
         refreshNotification()
         if (phoneOnly) return
         val network = WifiWatcher.current
         val allowed = network != null && TrustedNetworks.isTrusted(network)
-        if (lanWasAllowed == true && !allowed) ClientTracker.disconnectAll("Network no longer trusted, disconnected")
+        if (lanWasAllowed == true && !allowed) {
+            // Cut clients off only if it stays untrusted: a moment's doubt about the network must
+            // not break playback. New requests are refused meanwhile all the same.
+            main.removeCallbacks(untrustedCheck)
+            main.postDelayed(untrustedCheck, UNTRUSTED_GRACE_MS)
+        }
+        if (allowed) main.removeCallbacks(untrustedCheck)
         lanWasAllowed = allowed
     }
 
@@ -504,6 +518,7 @@ class RelayService : Service() {
         private const val APPROVALS_CHANNEL_ID = "approvals"
         private const val CLIENT_NOTIFICATION_BASE = 1000
         private const val CLIENT_COUNT_TICK_MS = 15_000L
+        private const val UNTRUSTED_GRACE_MS = 15_000L
         private const val ALERTS_CHANNEL_ID = "alerts"
         private const val IDLE_NOTIFICATION_ID = 2
         private const val CHANNEL_ID = "relay"
