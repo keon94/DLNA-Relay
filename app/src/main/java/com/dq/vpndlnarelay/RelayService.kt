@@ -67,7 +67,7 @@ class RelayService : Service() {
         val selfSigned = RelayPrefs.allowSelfSigned(this)
         RelayState.setRunning(true)
         RelayState.log(
-            "VPN DLNA Relay ${appVersion()} started" + (if (phoneOnly) " (this phone only)" else "") +
+            "VPN DLNA Relay ${appVersion()} started" + (if (phoneOnly) " (apps on this phone only)" else "") +
                 (if (serveTls) " (HTTPS to clients)" else "")
         )
         if (RelayPrefs.useUrl(this) && url == null) {
@@ -272,7 +272,7 @@ class RelayService : Service() {
 
     /** One line on whether the relay may be shared on the current network, for the notification. */
     private fun networkLine(): String {
-        if (phoneOnly) return "Only this phone: works on any network"
+        if (phoneOnly) return "Sharing with apps on this phone only: works on any network"
         val network = WifiWatcher.current
         return when {
             network != null && TrustedNetworks.isTrusted(network) -> "Wi-Fi: ${network.ssid} — trusted"
