@@ -11,6 +11,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -103,11 +108,10 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
     var host by remember { mutableStateOf(RelayPrefs.host(context)) }
     var port by remember { mutableStateOf(RelayPrefs.port(context).takeIf { it > 0 }?.toString().orEmpty()) }
     var scanning by remember { mutableStateOf(false) }
-    var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
+    // Set in Settings; this screen is recreated when coming back from there.
+    val phoneOnly = remember { RelayPrefs.phoneOnly(context) }
     var useUrl by remember { mutableStateOf(RelayPrefs.useUrl(context)) }
     var url by remember { mutableStateOf(RelayPrefs.url(context)) }
-    var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
-    var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
     val parsedUrl = DescriptionUrl.parse(url)
     val urlValid = parsedUrl != null
 
@@ -182,41 +186,6 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (parsedUrl != null && parsedUrl.https) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Allow self-signed certificate", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            if (allowSelfSigned) "The first certificate the server shows is trusted; a different one later is refused"
-                            else "The server's certificate must be trusted by this phone",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Switch(
-                        checked = allowSelfSigned,
-                        onCheckedChange = {
-                            allowSelfSigned = it
-                            RelayPrefs.saveAllowSelfSigned(context, it)
-                        },
-                    )
-                }
-                if (allowSelfSigned) {
-                    OutlinedButton(
-                        onClick = {
-                            val authority = "${parsedUrl.host}:${parsedUrl.port}"
-                            RelayPrefs.forgetPin(context, authority)
-                            RelayState.log("Forgot the saved certificate of $authority; the next one it shows will be trusted")
-                            if (RelayState.running) {
-                                save()
-                                RelayService.start(context)
-                            }
-                        },
-                    ) { Text("Forget saved certificate") }
-                }
-            }
         } else {
             OutlinedTextField(
                 value = host,
@@ -259,50 +228,6 @@ fun RelayScreen(onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
                     },
                 ) { Text(if (scanning) "Scanning…" else "Scan for port") }
             }
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Only this phone", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (phoneOnly) "Only apps on this phone can see the server"
-                    else "Devices on the same Wi-Fi can see the server",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Switch(
-                checked = phoneOnly,
-                onCheckedChange = {
-                    phoneOnly = it
-                    RelayPrefs.savePhoneOnly(context, it)
-                    // The sockets are bound per mode, so switching restarts a running relay.
-                    if (RelayState.running) RelayService.start(context)
-                },
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("Serve HTTPS to clients", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (serveTls) "Clients must accept the relay's self-signed certificate"
-                    else "Clients connect over plain HTTP, like any DLNA server",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            Switch(
-                checked = serveTls,
-                onCheckedChange = {
-                    serveTls = it
-                    RelayPrefs.saveServeTls(context, it)
-                    // The listening socket is plain or TLS, so switching restarts a running relay.
-                    if (RelayState.running) RelayService.start(context)
-                },
-            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
@@ -364,7 +289,7 @@ private fun WifiTrustRow(phoneOnly: Boolean) {
             )
             Text(
                 when {
-                    phoneOnly -> "Only this phone is on, so the network does not need to be trusted"
+                    phoneOnly -> "Sharing with apps on this phone only, so the network does not need to be trusted"
                     trusted -> "Trusted: devices on this network can use the relay"
                     network != null -> "Not trusted: the relay is blocked on this network"
                     WifiWatcher.onHiddenWifi && !locationEnabled(context) ->
@@ -514,31 +439,123 @@ fun ClientsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     var idleMinutes by remember { mutableStateOf(RelayPrefs.idleMinutes(context).toString()) }
+    var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
+    var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
+    var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
+    fun setPhoneOnly(value: Boolean) {
+        if (value == phoneOnly) return
+        phoneOnly = value
+        RelayPrefs.savePhoneOnly(context, value)
+        // The sockets are bound per mode, so switching restarts a running relay.
+        if (RelayState.running) RelayService.start(context)
+    }
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("‹ Back") }
             Text("Settings", style = MaterialTheme.typography.headlineSmall)
         }
-        Text("Discovery", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(
-            value = idleMinutes,
-            onValueChange = { value ->
-                idleMinutes = value.filter { it.isDigit() }.take(4)
-                idleMinutes.toIntOrNull()?.let { RelayPrefs.saveIdleMinutes(context, it) }
-            },
-            label = { Text("Pause discovery after (minutes without clients)") },
-            placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
-            supportingText = {
-                Text(
-                    "With no device connected for this long, the relay stops multicasting to save battery. " +
-                        "Any connection, or Resume discovery, turns it back on. 0 = never pause. " +
-                        "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
-                )
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Share with", style = MaterialTheme.typography.titleMedium)
+            ChoiceRow(
+                selected = !phoneOnly,
+                title = "Devices on trusted Wi-Fi",
+                detail = "TVs and players on the same Wi-Fi find the relay and play through it.",
+            ) { setPhoneOnly(false) }
+            ChoiceRow(
+                selected = phoneOnly,
+                title = "Apps on this phone only",
+                detail = "For watching on the phone itself, in apps like VLC, Kodi or BubbleUPnP. The relay is " +
+                    "reachable only from inside the phone (127.0.0.1), on any network, and no other device can " +
+                    "see or reach it.",
+            ) { setPhoneOnly(true) }
+
+            Text("HTTPS", style = MaterialTheme.typography.titleMedium)
+            SwitchRow(
+                title = "Serve HTTPS to clients",
+                detail = if (serveTls) "Clients must accept the relay's self-signed certificate. Many TVs do not support HTTPS."
+                else "Clients connect over plain HTTP, like any DLNA server.",
+                checked = serveTls,
+            ) {
+                serveTls = it
+                RelayPrefs.saveServeTls(context, it)
+                // The listening socket is plain or TLS, so switching restarts a running relay.
+                if (RelayState.running) RelayService.start(context)
+            }
+            SwitchRow(
+                title = "Allow self-signed server certificate",
+                detail = (if (allowSelfSigned) "The first certificate an https:// server shows is trusted; a different one later is refused."
+                else "An https:// server's certificate must be trusted by this phone.") +
+                    " Applies to https:// description URLs.",
+                checked = allowSelfSigned,
+            ) {
+                allowSelfSigned = it
+                RelayPrefs.saveAllowSelfSigned(context, it)
+            }
+            val savedUrl = DescriptionUrl.parse(RelayPrefs.url(context))?.takeIf { it.https }
+            if (allowSelfSigned && savedUrl != null) {
+                OutlinedButton(
+                    onClick = {
+                        val authority = "${savedUrl.host}:${savedUrl.port}"
+                        RelayPrefs.forgetPin(context, authority)
+                        RelayState.log("Forgot the saved certificate of $authority; the next one it shows will be trusted")
+                        if (RelayState.running) RelayService.start(context)
+                    },
+                ) { Text("Forget saved certificate of ${savedUrl.host}") }
+            }
+
+            Text("Discovery", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = idleMinutes,
+                onValueChange = { value ->
+                    idleMinutes = value.filter { it.isDigit() }.take(4)
+                    idleMinutes.toIntOrNull()?.let { RelayPrefs.saveIdleMinutes(context, it) }
+                },
+                label = { Text("Pause discovery after (minutes without clients)") },
+                placeholder = { Text("${RelayPrefs.DEFAULT_IDLE_MINUTES}") },
+                supportingText = {
+                    Text(
+                        "With no device connected for this long, the relay stops multicasting to save battery. " +
+                            "Any connection, or Resume discovery, turns it back on. 0 = never pause. " +
+                            "Default ${RelayPrefs.DEFAULT_IDLE_MINUTES}."
+                    )
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun ChoiceRow(selected: Boolean, title: String, detail: String, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

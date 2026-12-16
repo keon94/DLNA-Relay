@@ -52,7 +52,8 @@ on does not expose your library. The log says when sharing is blocked and why.
   saved with it and must match too, so a rogue access point copying a trusted BSSID is refused.
 - Trust covers the Wi-Fi only: devices on the phone's hotspot, USB tethering or Ethernet are never
   served on the strength of the Wi-Fi being trusted.
-- **Only this phone** never leaves the phone, so it works on any network.
+- **Share with: Apps on this phone only** (Settings) never leaves the phone, so it works on any
+  network.
 - Connections already streaming when a network is untrusted finish; new ones are refused.
 
 Android only tells apps which Wi-Fi network they are on when they have the location permission and
@@ -69,7 +70,7 @@ and servers that don't use Kodi's `/DeviceDescription.xml` path work too.
 
 Both `http://` and `https://` URLs work. With `https://` the phone talks TLS to the server, and the
 server's certificate must be trusted by the phone. Most home servers use a self-signed
-certificate; for those, turn on **Allow self-signed certificate**. The relay then trusts the
+certificate; for those, turn on **Allow self-signed server certificate** in **Settings**. The relay then trusts the
 certificate the server shows the first time (its SHA-256 fingerprint is written to the log) and
 refuses to connect if a different one ever appears, so nobody can later impersonate the server.
 If the server's certificate changed on purpose, tap **Forget saved certificate** to trust the new
@@ -78,7 +79,7 @@ one.
 ### HTTPS to clients
 
 Clients on the Wi-Fi talk plain HTTP to the relay by default, as with any DLNA server. Turn on
-**Serve HTTPS to clients** to have the relay serve HTTPS instead; it advertises an `https://`
+**Serve HTTPS to clients** in **Settings** to have the relay serve HTTPS instead; it advertises an `https://`
 location over SSDP and rewrites the server's links to `https://`. This works whether the server
 itself is reached over HTTP or HTTPS.
 
@@ -87,10 +88,12 @@ clients have to accept it. It can't reuse the server's certificate, since the ph
 server's private key. Many TVs and DLNA players don't support HTTPS at all, so leave this off unless
 your clients do.
 
-### Only this phone
+### Share with: apps on this phone only
 
-Turn on **Only this phone** to serve the library to media apps on the phone itself (VLC, Kodi,
-BubbleUPnP…) instead of to the whole Wi-Fi. Switching it while the relay runs restarts the relay.
+By default the relay is shared with devices on the trusted Wi-Fi: TVs and players find it and play
+through it. In **Settings → Share with**, choose **Apps on this phone only** to serve the library
+to media apps on the phone itself (VLC, Kodi, BubbleUPnP…) instead, for watching on the phone.
+Changing it while the relay runs restarts the relay.
 
 - The relay listens on `127.0.0.1` only, so no other device can connect to it, whatever network
   the phone is on.
@@ -164,7 +167,7 @@ adds no wakeups. A Wi-Fi drop on the phone shows up as "No Wi-Fi network to shar
 
 - **There is no authentication.** DLNA has none, so anyone on the same Wi-Fi can browse and play
   the library while the relay is on. That is why it is only shared on trusted networks; on any
-  other network, use **Only this phone**.
+  other network, share with **Apps on this phone only**.
 - The relay only serves peers on the same subnet as one of the phone's local interfaces.
   Connections arriving over cellular or the VPN are dropped, and SSDP probes from outside the
   local subnet are ignored.
