@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
                         SCREEN_TRUSTED -> TrustedNetworksScreen(content)
                         SCREEN_CLIENTS -> ClientsScreen(content)
                         SCREEN_SETTINGS -> SettingsScreen(content)
+                        SCREEN_LOGS -> LogsScreen(content)
                         else -> RelayScreen(content)
                     }
                 }
@@ -136,11 +137,13 @@ class MainActivity : ComponentActivity() {
         const val SCREEN_TRUSTED = "trusted"
         const val SCREEN_CLIENTS = "clients"
         const val SCREEN_SETTINGS = "settings"
+        const val SCREEN_LOGS = "logs"
         private val TABS = listOf(
             SCREEN_MAIN to "Main",
             SCREEN_CLIENTS to "Clients",
             SCREEN_TRUSTED to "Networks",
             SCREEN_SETTINGS to "Settings",
+            SCREEN_LOGS to "Logs",
         )
     }
 }
@@ -186,22 +189,11 @@ fun RelayScreen(modifier: Modifier = Modifier) {
         RelayPrefs.saveUrl(context, useUrl, url.trim())
     }
 
-    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         WifiTrustRow(phoneOnly)
-        OutlinedTextField(
-            value = serverName,
-            onValueChange = {
-                serverName = it.take(64)
-                RelayPrefs.saveServerName(context, serverName)
-            },
-            label = { Text("Server name shown to devices") },
-            placeholder = { Text("The server's name + (VPN)") },
-            supportingText = {
-                Text("Blank = the server's own name with \" (VPN)\". Applies at once; some TVs show a new name only after refreshing their server list.")
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -279,6 +271,20 @@ fun RelayScreen(modifier: Modifier = Modifier) {
                 ) { Text(if (scanning) "Scanning…" else "Scan for port") }
             }
         }
+        OutlinedTextField(
+            value = serverName,
+            onValueChange = {
+                serverName = it.take(64)
+                RelayPrefs.saveServerName(context, serverName)
+            },
+            label = { Text("Server name shown to devices") },
+            placeholder = { Text("The server's name + (VPN)") },
+            supportingText = {
+                Text("Blank = the server's own name with \" (VPN)\". Applies at once; some TVs show a new name only after refreshing their server list.")
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 enabled = if (useUrl) urlValid else host.isNotBlank(),
@@ -295,7 +301,27 @@ fun RelayScreen(modifier: Modifier = Modifier) {
             ) { Text("Stop") }
         }
         Text(RelayState.status, style = MaterialTheme.typography.titleMedium)
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        Text("Details are in the Logs tab.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** What the relay has been doing, newest first. */
+@Composable
+fun LogsScreen(modifier: Modifier = Modifier) {
+    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Newest first · last ${RelayState.log.size} entries",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(enabled = RelayState.log.isNotEmpty(), onClick = { RelayState.log.clear() }) { Text("Clear") }
+        }
+        if (RelayState.log.isEmpty()) Text("Nothing logged yet.")
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             items(RelayState.log) { line ->
                 Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             }
@@ -303,7 +329,6 @@ fun RelayScreen(modifier: Modifier = Modifier) {
     }
 }
 
-/** The current Wi-Fi network, whether the relay may be shared on it, and a Trust / Untrust button. */
 /** A yellow "!" beside a trusted network that is open: anyone nearby can join it. */
 @Composable
 private fun OpenNetworkMark() {
@@ -317,6 +342,7 @@ private fun OpenNetworkMark() {
     }
 }
 
+/** The current Wi-Fi network, whether the relay may be shared on it, and a Trust / Untrust button. */
 @Composable
 private fun WifiTrustRow(phoneOnly: Boolean) {
     val context = LocalContext.current.applicationContext
