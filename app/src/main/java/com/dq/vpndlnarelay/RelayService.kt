@@ -229,7 +229,7 @@ class RelayService : Service() {
             return
         }
         try {
-            val relay = HttpRelay(upstream, server.uuid, relayUuid, phoneOnly, tls, RelayState::log).also { it.start() }
+            val relay = HttpRelay(upstream, server.uuid, relayUuid, phoneOnly, tls, ::shownName, RelayState::log).also { it.start() }
             http = relay
             if (phoneOnly) {
                 report(
@@ -262,6 +262,9 @@ class RelayService : Service() {
         RelayState.log("Lost the DLNA server at ${upstream.authority}")
         stopServers()
     }
+
+    private fun shownName(serverName: String): String =
+        RelayPrefs.serverName(this).trim().ifEmpty { serverName + HttpRelay.NAME_SUFFIX }
 
     private fun appVersion(): String =
         packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)).versionName ?: "?"

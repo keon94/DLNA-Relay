@@ -19,7 +19,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
@@ -420,13 +419,14 @@ private fun ConnectionBar() {
 }
 
 /**
- * Devices asking for approval, devices using the relay (each can be disconnected or blocked), and
- * below them the blocked devices, most recently blocked first.
+ * Devices asking for approval and devices using the relay (each can be disconnected or blocked), or,
+ * with Show blocked on, the blocked devices, most recently blocked first.
  */
 @Composable
 fun ClientsScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { BlockedClients.load(context) }
+    var showBlocked by rememberSaveable { mutableStateOf(false) }
     // "Last active" is relative, so recompose now and then.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -442,50 +442,21 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
                 "by IP address, so a device that changes its address gets past one.",
             style = MaterialTheme.typography.bodySmall,
         )
-        if (!RelayState.running) Text("The relay is not running.")
-        else if (ClientTracker.clients.isEmpty()) Text("No devices have connected yet.")
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(ClientTracker.clients, key = { it.ip }) { client ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        client.name + if (client.thisPhone) " (this phone)" else "",
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Text(
-                        listOf(
-                            client.ip,
-                            when {
-                                client.status == ClientTracker.Status.PENDING -> "wants to connect"
-                                client.status == ClientTracker.Status.DENIED -> "denied"
-                                client.connections > 0 ->
-                                    "active · ${client.connections} connection" + if (client.connections > 1) "s" else ""
-                                else -> "last active ${ago(now - client.lastSeen)}"
-                            },
-                            formatBytes(client.bytes),
-                        ).joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (client.status == ClientTracker.Status.APPROVED) {
-                            OutlinedButton(onClick = { ClientTracker.disconnect(client.ip) }) { Text("Disconnect") }
-                        } else {
-                            Button(onClick = { ClientTracker.approve(client.ip) }) { Text("Approve") }
-                            if (client.status == ClientTracker.Status.PENDING) {
-                                OutlinedButton(onClick = { ClientTracker.deny(client.ip) }) { Text("Deny") }
-                            }
-                        }
-                        if (!client.thisPhone) {
-                            OutlinedButton(onClick = { ClientTracker.block(client.ip) }) { Text("Block") }
-                        }
-                    }
-                }
-            }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (showBlocked) "Blocked devices (${BlockedClients.entries.size})" else "Active devices",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text("Show blocked", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = showBlocked, onCheckedChange = { showBlocked = it })
         }
-        Text("Blocked (${BlockedClients.entries.size})", style = MaterialTheme.typography.titleMedium)
-        if (BlockedClients.entries.isEmpty()) {
-            Text("No blocked devices.", style = MaterialTheme.typography.bodySmall)
-        } else {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showBlocked) {
+            if (BlockedClients.entries.isEmpty()) Text("No blocked devices.")
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(BlockedClients.entries, key = { it.ip }) { blocked ->
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -499,6 +470,46 @@ fun ClientsScreen(modifier: Modifier = Modifier) {
                             )
                         }
                         OutlinedButton(onClick = { BlockedClients.unblock(blocked.ip) }) { Text("Unblock") }
+                    }
+                }
+            }
+        } else {
+            if (!RelayState.running) Text("The relay is not running.")
+            else if (ClientTracker.clients.isEmpty()) Text("No devices have connected yet.")
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(ClientTracker.clients, key = { it.ip }) { client ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            client.name + if (client.thisPhone) " (this phone)" else "",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            listOf(
+                                client.ip,
+                                when {
+                                    client.status == ClientTracker.Status.PENDING -> "wants to connect"
+                                    client.status == ClientTracker.Status.DENIED -> "denied"
+                                    client.connections > 0 ->
+                                        "active · ${client.connections} connection" + if (client.connections > 1) "s" else ""
+                                    else -> "last active ${ago(now - client.lastSeen)}"
+                                },
+                                formatBytes(client.bytes),
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (client.status == ClientTracker.Status.APPROVED) {
+                                OutlinedButton(onClick = { ClientTracker.disconnect(client.ip) }) { Text("Disconnect") }
+                            } else {
+                                Button(onClick = { ClientTracker.approve(client.ip) }) { Text("Approve") }
+                                if (client.status == ClientTracker.Status.PENDING) {
+                                    OutlinedButton(onClick = { ClientTracker.deny(client.ip) }) { Text("Deny") }
+                                }
+                            }
+                            if (!client.thisPhone) {
+                                OutlinedButton(onClick = { ClientTracker.block(client.ip) }) { Text("Block") }
+                            }
+                        }
                     }
                 }
             }
@@ -527,6 +538,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     var phoneOnly by remember { mutableStateOf(RelayPrefs.phoneOnly(context)) }
     var serveTls by remember { mutableStateOf(RelayPrefs.serveTls(context)) }
     var allowSelfSigned by remember { mutableStateOf(RelayPrefs.allowSelfSigned(context)) }
+    var serverName by remember { mutableStateOf(RelayPrefs.serverName(context)) }
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -534,6 +546,24 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         ) {
             // The server connection: applies whoever the relay is shared with.
             Text("Media server", style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(
+                value = serverName,
+                onValueChange = {
+                    serverName = it.take(64)
+                    RelayPrefs.saveServerName(context, serverName)
+                },
+                label = { Text("Name shown to devices") },
+                placeholder = { Text("Server's name + (VPN)") },
+                supportingText = {
+                    Text(
+                        "How the relayed server appears on TVs and in apps. Leave blank for the server's own " +
+                            "name with \" (VPN)\". Devices pick up a change the next time they read the server's " +
+                            "details; some cache names until you refresh their server list."
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             SwitchRow(
                 title = "Allow self-signed server certificate",
                 detail = (if (allowSelfSigned) "The first certificate an https:// server shows is trusted; a different one later is refused."

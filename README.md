@@ -27,7 +27,9 @@ absolute URLs that only work on its own network. The app bridges both:
   screen.
 
 The relay advertises its own device ID and appends " (VPN)" to the server name, so it does not
-clash with the real server when both are visible.
+clash with the real server when both are visible. To show another name, set **Settings → Name
+shown to devices**; devices pick it up the next time they read the server's details (some cache
+names until their server list is refreshed).
 
 ## Usage
 
@@ -136,9 +138,9 @@ is taken, a new device is refused without asking. Apps on the phone itself need 
 The **Clients** tab lists the devices that used the relay since it started: their name (from the
 player's User-Agent, or the network's hostname), IP address, whether they are streaming now or when
 they were last active, and how much they downloaded. **Disconnect** ends a device's connections and
-takes back its approval, so it must be approved again. **Block** refuses it outright: blocked
-devices move to the list below, most recently blocked first, and stay blocked, across restarts,
-until you tap **Unblock**. Android does not give apps other devices' MAC addresses, so blocks are by
+takes back its approval, so it must be approved again. **Block** refuses it outright. Turn on
+**Show blocked** to switch the list to the blocked devices, most recently blocked first; they stay
+blocked, across restarts, until you tap **Unblock**. Android does not give apps other devices' MAC addresses, so blocks are by
 IP address and a device that changes its address gets past one; to keep everyone out, untrust the
 network.
 

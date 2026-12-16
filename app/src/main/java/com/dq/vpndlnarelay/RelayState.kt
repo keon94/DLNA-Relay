@@ -70,6 +70,7 @@ object RelayPrefs {
     const val DEFAULT_IDLE_CLIENT_MINUTES = 5
     val IDLE_CLIENT_MINUTES_RANGE = 0..1440
     const val KEY_MAX_CLIENTS = "max_clients"
+    private const val KEY_SERVER_NAME = "server_name"
     const val DEFAULT_MAX_CLIENTS = 1
     val MAX_CLIENTS_RANGE = 1..5
 
@@ -115,6 +116,13 @@ object RelayPrefs {
 
     fun saveIdleClientMinutes(context: Context, minutes: Int) {
         prefs(context).edit().putInt(KEY_IDLE_CLIENT_MINUTES, minutes.coerceIn(IDLE_CLIENT_MINUTES_RANGE)).apply()
+    }
+
+    /** The media server name shown to devices; blank = the server's own name with " (VPN)". */
+    fun serverName(context: Context): String = prefs(context).getString(KEY_SERVER_NAME, "") ?: ""
+
+    fun saveServerName(context: Context, name: String) {
+        prefs(context).edit().putString(KEY_SERVER_NAME, name.take(64)).apply()
     }
 
     /** Devices that may use the relay at the same time. */
