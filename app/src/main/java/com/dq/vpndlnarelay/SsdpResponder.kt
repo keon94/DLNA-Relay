@@ -78,7 +78,7 @@ class SsdpResponder(
                     if (refreshInterfaces()) lastAlive = 0
                 }
                 // Announce straight away when the network becomes trusted, and never while it isn't.
-                val allowed = sharingAllowed()
+                val allowed = lans.any { sharingAllowed(it) }
                 if (allowed && !wasAllowed) lastAlive = 0
                 wasAllowed = allowed
                 if (allowed && now - lastAlive >= ALIVE_MS) {
@@ -126,7 +126,6 @@ class SsdpResponder(
         val lines = String(packet.data, 0, packet.length, Charsets.ISO_8859_1).split("\r\n")
         if (!lines[0].startsWith("M-SEARCH")) return
         val st = lines.firstOrNull { it.startsWith("ST:", ignoreCase = true) }?.substringAfter(':')?.trim() ?: return
-        if (!sharingAllowed()) return
         val location = locationFor(packet.address) ?: return
         val matches = if (st == "ssdp:all") targets else targets.filter { it == st }
         for (target in matches) {
@@ -145,6 +144,8 @@ class SsdpResponder(
 
     private fun notifyAll(nts: String) {
         for (lan in lans) {
+            // Announce only on interfaces that may be served (byebye goes out everywhere).
+            if (nts == "ssdp:alive" && !sharingAllowed(lan)) continue
             val location = location(advertisedHost(lan))
             MulticastSocket().use { out ->
                 out.networkInterface = lan.nif
@@ -165,8 +166,8 @@ class SsdpResponder(
         }
     }
 
-    /** Phone-only mode never leaves the phone; otherwise the Wi-Fi network must be trusted. */
-    private fun sharingAllowed() = phoneOnly || TrustedNetworks.allowsLan()
+    /** Phone-only mode never leaves the phone; otherwise [lan] must be the trusted Wi-Fi network. */
+    private fun sharingAllowed(lan: LanInterfaces.Lan) = phoneOnly || TrustedNetworks.allowsLan(lan.nif.name)
 
     /** Where to tell [peer] the relay is, or null when [peer] must not be answered at all. */
     private fun locationFor(peer: InetAddress): String? =
@@ -174,7 +175,7 @@ class SsdpResponder(
             // Apps on the phone probe from one of its own addresses, never from another device.
             if (LanInterfaces.isOwnAddress(peer)) location(LanInterfaces.LOOPBACK) else null
         } else {
-            lans.firstOrNull { it.contains(peer) }?.let { location(advertisedHost(it)) }
+            lans.firstOrNull { it.contains(peer) }?.takeIf { sharingAllowed(it) }?.let { location(advertisedHost(it)) }
         }
 
     private fun advertisedHost(lan: LanInterfaces.Lan) =

@@ -29,6 +29,14 @@ object RelayState {
     fun setStatus(value: String) = main.post { status = value }
     fun setDiscoveredPort(value: Int) = main.post { discoveredPort = value }
 
+    /** Called (on the main thread) when the Wi-Fi network or the trusted list changes. */
+    @Volatile var networkListener: (() -> Unit)? = null
+    fun networkChanged() = main.post { networkListener?.invoke() }
+
+    /** Set by the open activity, to close itself when the relay is exited from the notification. */
+    @Volatile var exitListener: (() -> Unit)? = null
+    fun requestExit() = main.post { exitListener?.invoke() }
+
     fun log(message: String) {
         val line = "${clock.format(Date())}  $message"
         main.post {
