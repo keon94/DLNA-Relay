@@ -11,7 +11,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import java.io.IOException
 import java.util.UUID
@@ -59,6 +61,10 @@ class RelayService : Service() {
         // Keep the notification's Wi-Fi line current as the network or its trust changes.
         RelayState.networkListener = { if (RelayState.running) refreshNotification() }
         ClientTracker.onNewClient = { notifyClient(it) }
+        // The count changes on connections, and also as devices age out of the "connected" window.
+        ClientTracker.onChanged = ::refreshClientCount
+        main.removeCallbacks(clientCountTick)
+        main.postDelayed(clientCountTick, CLIENT_COUNT_TICK_MS)
         WifiWatcher.start(this)
         acquireLocks()
         stopWorker()
@@ -266,6 +272,23 @@ class RelayService : Service() {
         refreshNotification()
     }
 
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var clientCount = 0
+    private val clientCountTick = object : Runnable {
+        override fun run() {
+            refreshClientCount()
+            main.postDelayed(this, CLIENT_COUNT_TICK_MS)
+        }
+    }
+
+    /** Updates the notification when the number of connected devices changes. Main thread. */
+    private fun refreshClientCount() {
+        val count = ClientNames.connectedCount(ClientTracker.clients, System.currentTimeMillis())
+        if (count == clientCount) return
+        clientCount = count
+        if (RelayState.running) refreshNotification()
+    }
+
     private fun refreshNotification() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
     }
@@ -301,7 +324,10 @@ class RelayService : Service() {
     private fun shutdown() {
         RelayState.networkListener = null
         ClientTracker.onNewClient = null
+        ClientTracker.onChanged = null
+        main.removeCallbacks(clientCountTick)
         ClientTracker.reset()
+        clientCount = 0
         stopWorker()
         releaseLocks()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -373,7 +399,10 @@ class RelayService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_relay)
-            .setContentTitle(if (blocked) "DLNA relay is on, blocked on this network" else "DLNA relay is on")
+            .setContentTitle(
+                (if (blocked) "DLNA relay is on, blocked on this network" else "DLNA relay is on") +
+                    " " + ClientNames.connectedLabel(clientCount)
+            )
             .setContentText(network)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
@@ -402,6 +431,7 @@ class RelayService : Service() {
         private const val EXTRA_IP = "ip"
         private const val CLIENTS_CHANNEL_ID = "clients"
         private const val CLIENT_NOTIFICATION_BASE = 1000
+        private const val CLIENT_COUNT_TICK_MS = 15_000L
         private const val CHANNEL_ID = "relay"
         private const val NOTIFICATION_ID = 1
         private const val RETRY_MS = 15_000L
