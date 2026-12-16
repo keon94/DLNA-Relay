@@ -32,7 +32,7 @@ class DescriptionUrlTest {
 
     @Test
     fun selfSignedTrustOnlyAppliesToHttps() {
-        assertEquals(Endpoint("nas.lan", 443, tls = true, trustAnyCert = true), DescriptionUrl.parse("https://nas.lan/d.xml")!!.endpoint(true))
+        assertEquals(Endpoint("nas.lan", 443, tls = true, selfSigned = true), DescriptionUrl.parse("https://nas.lan/d.xml")!!.endpoint(true))
         assertEquals(Endpoint("nas.lan", 80), DescriptionUrl.parse("http://nas.lan/d.xml")!!.endpoint(true))
     }
 

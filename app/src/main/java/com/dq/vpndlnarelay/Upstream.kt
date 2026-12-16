@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
@@ -26,26 +27,49 @@ data class ServerInfo(
 
 /**
  * Where the upstream media server listens. With [tls] the phone talks HTTPS to the server; clients
- * on the Wi-Fi still talk plain HTTP to the relay. [trustAnyCert] accepts self-signed certificates.
+ * on the Wi-Fi talk to the relay separately.
+ *
+ * With [selfSigned], the server's certificate is not checked against the phone's CA store but
+ * pinned instead (trust on first use): its SHA-256 fingerprint must equal [pin]. Connections
+ * without a pin are refused, except by [fetchFingerprint], which is how the pin is learned.
  */
-data class Endpoint(val host: String, val port: Int, val tls: Boolean = false, val trustAnyCert: Boolean = false) {
+data class Endpoint(
+    val host: String,
+    val port: Int,
+    val tls: Boolean = false,
+    val selfSigned: Boolean = false,
+    val pin: String? = null,
+) {
     val authority get() = "$host:$port"
     val scheme get() = if (tls) "https" else "http"
     val defaultPort get() = if (tls) 443 else 80
 
-    /** Opens a connection, completing the TLS handshake for an HTTPS server. */
-    fun connect(timeoutMs: Int): Socket {
+    /** Opens a connection, completing the TLS handshake (and pin check) for an HTTPS server. */
+    fun connect(timeoutMs: Int): Socket = open(timeoutMs, firstUse = false)
+
+    /** Connects once, without a pin, and returns the SHA-256 fingerprint of the server's certificate. */
+    fun fetchFingerprint(timeoutMs: Int = 4000): String =
+        open(timeoutMs, firstUse = true).use { fingerprint((it as SSLSocket).session.peerCertificates[0].encoded) }
+
+    private fun open(timeoutMs: Int, firstUse: Boolean): Socket {
         val plain = Socket()
         try {
             plain.connect(InetSocketAddress(host, port), timeoutMs)
             if (!tls) return plain
             plain.soTimeout = timeoutMs
-            val factory = if (trustAnyCert) TRUST_ANY else SSLSocketFactory.getDefault() as SSLSocketFactory
+            val factory = if (selfSigned) TRUST_ANY else SSLSocketFactory.getDefault() as SSLSocketFactory
             val socket = factory.createSocket(plain, host, port, true) as SSLSocket
             try {
                 socket.startHandshake()
-                if (!trustAnyCert && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, socket.session)) {
-                    throw SSLPeerUnverifiedException("Certificate is not valid for $host")
+                if (!selfSigned) {
+                    if (!HttpsURLConnection.getDefaultHostnameVerifier().verify(host, socket.session)) {
+                        throw SSLPeerUnverifiedException("Certificate is not valid for $host")
+                    }
+                } else if (!firstUse) {
+                    // The trust manager accepted anything; the pin is what actually authenticates the server.
+                    val actual = fingerprint(socket.session.peerCertificates[0].encoded)
+                    if (pin == null) throw SSLPeerUnverifiedException("No saved certificate for $authority")
+                    if (!actual.equals(pin, ignoreCase = true)) throw CertificateChangedException(authority, pin, actual)
                 }
             } catch (e: IOException) {
                 socket.close()
@@ -58,8 +82,12 @@ data class Endpoint(val host: String, val port: Int, val tls: Boolean = false, v
         }
     }
 
-    private companion object {
-        val TRUST_ANY: SSLSocketFactory by lazy {
+    companion object {
+        /** SHA-256 of a DER certificate as colon-separated hex, as browsers show it. */
+        fun fingerprint(der: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(der).joinToString(":") { "%02X".format(it) }
+
+        private val TRUST_ANY: SSLSocketFactory by lazy {
             val trustAll = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
                 override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -70,9 +98,14 @@ data class Endpoint(val host: String, val port: Int, val tls: Boolean = false, v
     }
 }
 
+/** The server presented a different certificate from the one pinned for it. */
+class CertificateChangedException(authority: String, val expected: String, val actual: String) :
+    SSLPeerUnverifiedException("The certificate of $authority changed (now SHA-256 $actual)")
+
 /** A device description URL entered by hand, e.g. `http://10.0.0.5:8200/rootDesc.xml`. */
 data class DescriptionUrl(val host: String, val port: Int, val path: String, val https: Boolean = false) {
-    fun endpoint(trustAnyCert: Boolean) = Endpoint(host, port, https, https && trustAnyCert)
+    fun endpoint(selfSigned: Boolean, pin: String? = null) =
+        if (https && selfSigned) Endpoint(host, port, tls = true, selfSigned = true, pin = pin) else Endpoint(host, port, https)
 
     companion object {
         /** Parses an http or https description URL; returns null if it is not one. A missing scheme means http. */

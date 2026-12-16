@@ -40,7 +40,7 @@ class RelayService : Service() {
         val phoneOnly = RelayPrefs.phoneOnly(this)
         val serveTls = RelayPrefs.serveTls(this)
         val url = if (RelayPrefs.useUrl(this)) DescriptionUrl.parse(RelayPrefs.url(this)) else null
-        val trustAnyCert = RelayPrefs.allowSelfSigned(this)
+        val selfSigned = RelayPrefs.allowSelfSigned(this)
         RelayState.setRunning(true)
         RelayState.log(
             "VPN DLNA Relay ${appVersion()} started" + (if (phoneOnly) " (this phone only)" else "") +
@@ -55,7 +55,7 @@ class RelayService : Service() {
             return START_NOT_STICKY
         }
         worker = thread(name = "relay-main") {
-            if (url != null) urlLoop(url, url.endpoint(trustAnyCert), phoneOnly, serveTls)
+            if (url != null) urlLoop(url, url.endpoint(selfSigned), phoneOnly, serveTls)
             else relayLoop(RelayPrefs.host(this), RelayPrefs.port(this), phoneOnly, serveTls)
         }
         return START_STICKY
@@ -99,18 +99,26 @@ class RelayService : Service() {
     }
 
     /** Relays the server at a fixed description URL; there is nothing to scan for. */
-    private fun urlLoop(url: DescriptionUrl, endpoint: Endpoint, phoneOnly: Boolean, serveTls: Boolean) {
-        val target = "${endpoint.scheme}://${endpoint.authority}${url.path}"
+    private fun urlLoop(url: DescriptionUrl, unpinned: Endpoint, phoneOnly: Boolean, serveTls: Boolean) {
+        val target = "${unpinned.scheme}://${unpinned.authority}${url.path}"
         try {
             while (true) {
                 report("Connecting to $target…")
+                val endpoint = if (unpinned.selfSigned) pinned(unpinned) ?: run {
+                    Thread.sleep(RETRY_MS)
+                    null
+                } else unpinned
+                if (endpoint == null) continue
                 var error: IOException? = null
                 val server = Upstream.probe(endpoint, url.path) { error = it }
                 if (server == null) {
                     val failure = error
                     report(
                         when {
-                            failure is SSLException && !endpoint.trustAnyCert ->
+                            failure is CertificateChangedException ->
+                                "${failure.message}. Not connecting: if you expected this (e.g. the server " +
+                                    "renewed its certificate), tap “Forget saved certificate”. Retrying…"
+                            failure is SSLException && !endpoint.selfSigned ->
                                 "TLS failed for $target: ${failure.message}. If the server uses a " +
                                     "self-signed certificate, turn on “Allow self-signed certificate”. Retrying…"
                             failure is SSLException -> "TLS failed for $target: ${failure.message}. Retrying…"
@@ -128,6 +136,23 @@ class RelayService : Service() {
         } finally {
             stopServers()
         }
+    }
+
+    /**
+     * Returns [endpoint] with its saved certificate pin. With no pin yet, trusts the certificate
+     * the server shows now and saves it (trust on first use). Null if the server can't be reached.
+     */
+    private fun pinned(endpoint: Endpoint): Endpoint? {
+        RelayPrefs.pin(this, endpoint.authority)?.let { return endpoint.copy(pin = it) }
+        val fingerprint = try {
+            endpoint.fetchFingerprint()
+        } catch (e: IOException) {
+            report("Cannot reach ${endpoint.scheme}://${endpoint.authority}: ${e.message}. Is the VPN connected? Retrying…")
+            return null
+        }
+        RelayPrefs.savePin(this, endpoint.authority, fingerprint)
+        RelayState.log("Trusting the certificate of ${endpoint.authority} from now on: SHA-256 $fingerprint")
+        return endpoint.copy(pin = fingerprint)
     }
 
     /** Runs the relay until the upstream server stops answering. */
